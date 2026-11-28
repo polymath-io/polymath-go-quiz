@@ -1,0 +1,399 @@
+package web
+
+import (
+	"bytes"
+	"encoding/json"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"quiz.com/internal/api"
+	"quiz.com/internal/quiz"
+)
+
+var apiTestQuestions = []quiz.Question{
+	{Prompt: "first color?", CorrectAnswer: "red", Options: []string{"blue", "white", "red"}},
+	{Prompt: "second color?", CorrectAnswer: "blue", Options: []string{"blue", "white", "red"}},
+}
+
+// wantState is the expected quiz state over apiTestQuestions. When
+// hasQuestion is set, the question must be apiTestQuestions[number-1].
+type wantState struct {
+	phase       api.QuizPhase
+	number      int32
+	hasQuestion bool
+	last        *api.LastAnswer
+}
+
+var (
+	initialState = wantState{phase: api.InProgress, number: 1, hasQuestion: true}
+	wellDone     = &api.LastAnswer{Correct: true, Message: "well done"}
+	bestLuck     = &api.LastAnswer{Correct: false, Message: "Best luck on next"}
+)
+
+func Test_APINewQuizState(t *testing.T) {
+	tests := []struct {
+		name         string
+		method       string
+		target       string // "{id}" is replaced by a newly created quiz's ID
+		wantStatus   int
+		wantLocation bool
+	}{
+		{name: "create", method: http.MethodPost, target: "/api/quizzes", wantStatus: http.StatusCreated, wantLocation: true},
+		{name: "get", method: http.MethodGet, target: "/api/quizzes/{id}", wantStatus: http.StatusOK},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := NewAPIHandler(&QuizStore{}, apiTestQuestions)
+			id := ""
+			if strings.Contains(tt.target, "{id}") {
+				id = createAPIQuiz(t, handler)
+			}
+
+			response := apiRequest(handler, tt.method, strings.ReplaceAll(tt.target, "{id}", id), "")
+			if response.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body %s", response.Code, tt.wantStatus, response.Body)
+			}
+			assertJSONContentType(t, response)
+			if strings.Contains(strings.ToLower(response.Body.String()), "correctanswer") {
+				t.Errorf("body exposes the correct answer: %s", response.Body)
+			}
+
+			state := decodeState(t, response)
+			assertUUIDv4(t, state.Id)
+			if id != "" && state.Id != id {
+				t.Errorf("id = %q, want %q", state.Id, id)
+			}
+			wantLocation := ""
+			if tt.wantLocation {
+				wantLocation = "/api/quizzes/" + state.Id
+			}
+			if got := response.Header().Get("Location"); got != wantLocation {
+				t.Errorf("Location = %q, want %q", got, wantLocation)
+			}
+			assertState(t, state, initialState)
+		})
+	}
+}
+
+func Test_APISubmitAnswer(t *testing.T) {
+	tests := []struct {
+		name       string
+		before     []string // answers accepted before the one under test
+		body       string
+		wantStatus int
+		// want is the state in a 200 response, or, for an error, the
+		// unchanged state a later GET returns.
+		want wantState
+	}{
+		{
+			name:       "correct answer moves on",
+			body:       `{"answer":"red"}`,
+			wantStatus: http.StatusOK,
+			want:       wantState{phase: api.InProgress, number: 2, hasQuestion: true, last: wellDone},
+		},
+		{
+			name:       "answer is case-insensitive",
+			body:       `{"answer":"RED"}`,
+			wantStatus: http.StatusOK,
+			want:       wantState{phase: api.InProgress, number: 2, hasQuestion: true, last: wellDone},
+		},
+		{
+			name:       "wrong answer moves on",
+			body:       `{"answer":"blue"}`,
+			wantStatus: http.StatusOK,
+			want:       wantState{phase: api.InProgress, number: 2, hasQuestion: true, last: bestLuck},
+		},
+		{
+			name:       "last answer ends the quiz",
+			before:     []string{"red"},
+			body:       `{"answer":"white"}`,
+			wantStatus: http.StatusOK,
+			want:       wantState{phase: api.Done, number: 2, last: bestLuck},
+		},
+		{
+			name:       "answer that is not an option",
+			body:       `{"answer":"green"}`,
+			wantStatus: http.StatusBadRequest,
+			want:       initialState,
+		},
+		{
+			name:       "answer that is not an option keeps the last answer",
+			before:     []string{"red"},
+			body:       `{"answer":"green"}`,
+			wantStatus: http.StatusBadRequest,
+			want:       wantState{phase: api.InProgress, number: 2, hasQuestion: true, last: wellDone},
+		},
+		{
+			name:       "answer after the quiz is done",
+			before:     []string{"red", "blue"},
+			body:       `{"answer":"blue"}`,
+			wantStatus: http.StatusConflict,
+			want:       wantState{phase: api.Done, number: 2, last: wellDone},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := NewAPIHandler(&QuizStore{}, apiTestQuestions)
+			id := createAPIQuiz(t, handler)
+			bystander := createAPIQuiz(t, handler)
+			submitAPIAnswers(t, handler, id, tt.before)
+
+			response := apiRequest(handler, http.MethodPost, "/api/quizzes/"+id+"/answers", tt.body)
+			if tt.wantStatus == http.StatusOK {
+				if response.Code != http.StatusOK {
+					t.Fatalf("status = %d, want %d; body %s", response.Code, http.StatusOK, response.Body)
+				}
+				assertJSONContentType(t, response)
+				assertState(t, decodeState(t, response), tt.want)
+			} else {
+				assertAPIError(t, response, tt.wantStatus)
+				assertState(t, getAPIQuiz(t, handler, id), tt.want)
+			}
+
+			// Other quizzes are never affected.
+			assertState(t, getAPIQuiz(t, handler, bystander), initialState)
+		})
+	}
+}
+
+func Test_APIRestartQuiz(t *testing.T) {
+	tests := []struct {
+		name   string
+		before []string
+	}{
+		{name: "before any answer"},
+		{name: "in progress", before: []string{"red"}},
+		{name: "after the quiz is done", before: []string{"red", "blue"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := NewAPIHandler(&QuizStore{}, apiTestQuestions)
+			id := createAPIQuiz(t, handler)
+			submitAPIAnswers(t, handler, id, tt.before)
+
+			response := apiRequest(handler, http.MethodPost, "/api/quizzes/"+id+"/restart", "")
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d; body %s", response.Code, http.StatusOK, response.Body)
+			}
+			assertJSONContentType(t, response)
+			assertState(t, decodeState(t, response), initialState)
+			assertState(t, getAPIQuiz(t, handler, id), initialState)
+		})
+	}
+}
+
+func Test_APIRejectsUnknownQuiz(t *testing.T) {
+	handler := NewAPIHandler(&QuizStore{}, apiTestQuestions)
+	const unknown = "/api/quizzes/00000000-0000-4000-8000-000000000000"
+
+	tests := []struct {
+		method string
+		target string
+		body   string
+	}{
+		{method: http.MethodGet, target: unknown},
+		{method: http.MethodPost, target: unknown + "/answers", body: `{"answer":"red"}`},
+		{method: http.MethodPost, target: unknown + "/restart"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.method+" "+tt.target, func(t *testing.T) {
+			assertAPIError(t, apiRequest(handler, tt.method, tt.target, tt.body), http.StatusNotFound)
+		})
+	}
+}
+
+func Test_APIErrorsHideInternalDetails(t *testing.T) {
+	tests := []struct {
+		name        string
+		questions   []quiz.Question
+		corrupt     bool // break the quiz's state after creating it
+		method      string
+		target      string // "{id}" is replaced by the quiz ID
+		body        string
+		wantStatus  int
+		wantMessage string
+		wantLogged  string // the detail that is logged but not sent
+	}{
+		{
+			name:        "store error on create",
+			questions:   []quiz.Question{},
+			method:      http.MethodPost,
+			target:      "/api/quizzes",
+			wantStatus:  http.StatusInternalServerError,
+			wantMessage: "internal server error",
+			wantLogged:  "at least one question",
+		},
+		{
+			name:        "broken quiz state",
+			questions:   apiTestQuestions,
+			corrupt:     true,
+			method:      http.MethodGet,
+			target:      "/api/quizzes/{id}",
+			wantStatus:  http.StatusInternalServerError,
+			wantMessage: "internal server error",
+			wantLogged:  "out of range",
+		},
+		{
+			name:        "malformed JSON body",
+			questions:   apiTestQuestions,
+			method:      http.MethodPost,
+			target:      "/api/quizzes/{id}/answers",
+			body:        `{"answer":`,
+			wantStatus:  http.StatusBadRequest,
+			wantMessage: "invalid request",
+			wantLogged:  "can't decode JSON body",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logged bytes.Buffer
+			log.SetOutput(&logged)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			store := &QuizStore{}
+			handler := NewAPIHandler(store, tt.questions)
+
+			id := ""
+			if strings.Contains(tt.target, "{id}") {
+				id = createAPIQuiz(t, handler)
+			}
+			if tt.corrupt {
+				session, ok := store.Get(id)
+				if !ok {
+					t.Fatalf("quiz %s not in store", id)
+				}
+				session.Quiz.Status.CurrentQuestion = 99
+			}
+
+			response := apiRequest(handler, tt.method, strings.ReplaceAll(tt.target, "{id}", id), tt.body)
+			if got := assertAPIError(t, response, tt.wantStatus); got != tt.wantMessage {
+				t.Errorf("message = %q, want %q", got, tt.wantMessage)
+			}
+			if strings.Contains(response.Body.String(), tt.wantLogged) {
+				t.Errorf("body %q reveals %q", response.Body, tt.wantLogged)
+			}
+			if !strings.Contains(logged.String(), tt.wantLogged) {
+				t.Errorf("log %q does not contain %q", logged.String(), tt.wantLogged)
+			}
+			if id != "" && strings.Contains(logged.String(), id) {
+				t.Errorf("log %q contains the quiz ID", logged.String())
+			}
+		})
+	}
+}
+
+func apiRequest(handler http.Handler, method, target, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, target, strings.NewReader(body))
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func createAPIQuiz(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	response := apiRequest(handler, http.MethodPost, "/api/quizzes", "")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want %d; body %s", response.Code, http.StatusCreated, response.Body)
+	}
+	return decodeState(t, response).Id
+}
+
+// submitAPIAnswers submits each answer and fails unless all are accepted.
+func submitAPIAnswers(t *testing.T, handler http.Handler, id string, answers []string) {
+	t.Helper()
+	for _, answer := range answers {
+		body, err := json.Marshal(api.SubmitAnswerRequest{Answer: answer})
+		if err != nil {
+			t.Fatalf("encode answer %q: %v", answer, err)
+		}
+		response := apiRequest(handler, http.MethodPost, "/api/quizzes/"+id+"/answers", string(body))
+		if response.Code != http.StatusOK {
+			t.Fatalf("answer %q status = %d, want %d; body %s", answer, response.Code, http.StatusOK, response.Body)
+		}
+	}
+}
+
+func getAPIQuiz(t *testing.T, handler http.Handler, id string) api.QuizState {
+	t.Helper()
+	response := apiRequest(handler, http.MethodGet, "/api/quizzes/"+id, "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("get status = %d, want %d; body %s", response.Code, http.StatusOK, response.Body)
+	}
+	return decodeState(t, response)
+}
+
+func decodeState(t *testing.T, response *httptest.ResponseRecorder) api.QuizState {
+	t.Helper()
+	var state api.QuizState
+	if err := json.Unmarshal(response.Body.Bytes(), &state); err != nil {
+		t.Fatalf("decode quiz state %q: %v", response.Body, err)
+	}
+	return state
+}
+
+func assertState(t *testing.T, got api.QuizState, want wantState) {
+	t.Helper()
+	if got.Phase != want.phase || got.QuestionNumber != want.number ||
+		got.TotalQuestions != int32(len(apiTestQuestions)) {
+		t.Errorf("state = phase %q, question %d of %d; want %q, %d of %d",
+			got.Phase, got.QuestionNumber, got.TotalQuestions, want.phase, want.number, len(apiTestQuestions))
+	}
+
+	switch {
+	case !want.hasQuestion && got.Question != nil:
+		t.Errorf("question = %+v, want absent", got.Question)
+	case want.hasQuestion && got.Question == nil:
+		t.Errorf("question absent, want question %d", want.number)
+	case want.hasQuestion:
+		wantQuestion := apiTestQuestions[want.number-1]
+		if got.Question.Prompt != wantQuestion.Prompt ||
+			strings.Join(got.Question.Options, ",") != strings.Join(wantQuestion.Options, ",") {
+			t.Errorf("question = %+v, want prompt %q, options %q",
+				got.Question, wantQuestion.Prompt, wantQuestion.Options)
+		}
+	}
+
+	switch {
+	case want.last == nil && got.LastAnswer != nil:
+		t.Errorf("lastAnswer = %+v, want absent", got.LastAnswer)
+	case want.last != nil && (got.LastAnswer == nil || *got.LastAnswer != *want.last):
+		t.Errorf("lastAnswer = %+v, want %+v", got.LastAnswer, *want.last)
+	}
+}
+
+func assertJSONContentType(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if got := response.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+}
+
+// assertAPIError checks for a JSON error body with a non-empty message and
+// returns that message.
+func assertAPIError(t *testing.T, response *httptest.ResponseRecorder, wantStatus int) string {
+	t.Helper()
+	if response.Code != wantStatus {
+		t.Fatalf("status = %d, want %d; body %s", response.Code, wantStatus, response.Body)
+	}
+	assertJSONContentType(t, response)
+	var body api.ErrorBody
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode error body %q: %v", response.Body, err)
+	}
+	if body.Message == "" {
+		t.Errorf("error body %q has no message", response.Body)
+	}
+	return body.Message
+}
