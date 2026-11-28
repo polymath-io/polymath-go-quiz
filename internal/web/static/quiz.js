@@ -5,6 +5,8 @@
 
 const startPath = "/";
 const quizPath = /^\/quizzes\/([^/]+)$/;
+// The shape of a quiz ID, as the API spec defines it (a lowercase UUID v4).
+const quizId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const view = el("div");
 const errorBox = el("p", { role: "alert" });
@@ -148,8 +150,11 @@ async function loadQuiz(id) {
 }
 
 const match = quizPath.exec(location.pathname);
-if (match) {
-  guard(() => loadQuiz(decodeURIComponent(match[1])));
+if (match && quizId.test(match[1])) {
+  guard(() => loadQuiz(match[1]));
+} else if (match) {
+  // Not a quiz ID, so no quiz can exist at this address; skip the request.
+  showMissing();
 } else {
   showStart();
 }
