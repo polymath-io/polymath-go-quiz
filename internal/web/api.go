@@ -24,18 +24,27 @@ type APIServer struct {
 
 var _ api.StrictServerInterface = (*APIServer)(nil)
 
-// NewAPIHandler returns the JSON API, with routes under /api.
-func NewAPIHandler(store *QuizStore, questions []quiz.Question) http.Handler {
+// NewAPIHandler returns the JSON API, with routes under /api. Each request is
+// checked against the OpenAPI spec before it reaches a handler. The error is
+// only non-nil if the embedded spec cannot be loaded.
+func NewAPIHandler(store *QuizStore, questions []quiz.Question) (http.Handler, error) {
+	validate, err := newAPIValidator()
+	if err != nil {
+		return nil, err
+	}
+
 	server := &APIServer{store: store, questions: questions}
 	strict := api.NewStrictHandlerWithOptions(server, nil, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  apiRequestError,
 		ResponseErrorHandlerFunc: apiInternalError,
 	})
 
-	return api.HandlerWithOptions(strict, api.StdHTTPServerOptions{
+	routes := api.HandlerWithOptions(strict, api.StdHTTPServerOptions{
 		BaseURL:          apiBaseURL,
 		ErrorHandlerFunc: apiRequestError,
 	})
+
+	return validate(routes), nil
 }
 
 // The generated defaults write err.Error() as plain text, which can reveal
