@@ -22,11 +22,10 @@ const DefaultMaxSessions = 1000
 // ErrTooManySessions is returned by NewSession when the store is full.
 var ErrTooManySessions = errors.New("too many open quizzes")
 
-// Session associates a quiz and its CSRF token with a unique session ID.
+// Session associates a quiz with a unique session ID.
 type Session struct {
 	ID        string
 	Quiz      *quiz.Quiz
-	CSRFToken string
 	ExpiresAt time.Time
 }
 
@@ -53,15 +52,9 @@ func (s *QuizStore) NewSession(questions []quiz.Question) (*Session, error) {
 		return nil, err
 	}
 
-	csrfToken, err := GenerateCSRFToken()
-	if err != nil {
-		return nil, err
-	}
-
 	session := &Session{
 		ID:        sessionID,
 		Quiz:      quiz.New(questions),
-		CSRFToken: csrfToken,
 		ExpiresAt: time.Now().Add(sessionTTL),
 	}
 

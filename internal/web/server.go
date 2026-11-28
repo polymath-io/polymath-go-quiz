@@ -28,7 +28,7 @@ func NewHandler(store *QuizStore, questions []quiz.Question) (http.Handler, erro
 	// stripping the prefix.
 	mux := http.NewServeMux()
 	mux.Handle(apiBaseURL+"/", apiHandler)
-	mux.Handle("/", NewSessionQuizHandler(store, questions))
+	mux.Handle("/", newPagesHandler())
 
 	return mux, nil
 }

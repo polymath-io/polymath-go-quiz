@@ -26,18 +26,18 @@ Added beyond the original plan:
 - ~~Share one `*Quiz` (with its mutex) across handlers instead of copying it, so every handler sees the same submission and restart state.~~
 - ~~Protect `POST /` and `POST /restart` with a CSRF token: a random token is generated at startup, embedded in both forms as a hidden field, and checked in constant time (403 if missing or wrong).~~
 - ~~Validate that the submitted answer is one of the current question's options (case-insensitive). An invalid answer returns 400 and re-renders the question with "Please choose one of the listed options." without advancing the quiz.~~
-- The `Pending` phase is deliberately not displayed.
-- Known limitations (addressed in Phase 2): one global quiz is shared by every visitor, and the CSRF token is one per server process, not tied to a session.
+- ~~The `Pending` phase is deliberately not displayed.~~
+- ~~Known limitations (addressed in Phase 2): one global quiz was shared by every visitor, and the CSRF token was one per server process. Phase 2 gives each quiz its own ID and removes the form routes and the CSRF token.~~
 
 ### Phase 2
 
-- Spec scope: describe a new JSON API (`GET /quiz`, `POST /answers`, `POST /restart`) that the HTML page also uses, rather than the existing HTML form routes. It fits oapi-codegen far better.
-- HTML page: keep it, served by the same server and calling the same quiz logic.
-- Quiz ownership: add a quiz/session ID instead of one global quiz shared by every visitor. It changes every endpoint's shape, so decide it before writing the spec.
-- Server style: oapi-codegen strict-server on plain net/http, which gives typed responses, including redirects.
-- Layout: cmd/quiz-server for startup, internal/quiz for the logic, internal/web for the handlers and embedded HTML, internal/api for generated code.
-- Generated files: commit the OpenAPI spec and the generated Go code. One `go:generate` or Makefile target runs TypeSpec and then oapi-codegen, so a plain `go build` works without Node.
-- Phase 1 leftovers: the radio-button options and `POST /answer` are deliberately deferred. The JSON API's `POST /answers` replaces the old route name.
+- ~~Spec scope: describe a new JSON API (`GET /quiz`, `POST /answers`, `POST /restart`) that the HTML page also uses, rather than the existing HTML form routes. It fits oapi-codegen far better.~~
+- ~~HTML page: keep it, served by the same server and calling the same quiz logic.~~
+- ~~Quiz ownership: add a quiz/session ID instead of one global quiz shared by every visitor. It changes every endpoint's shape, so decide it before writing the spec.~~
+- ~~Server style: oapi-codegen strict-server on plain net/http, which gives typed responses, including redirects.~~
+- ~~Layout: cmd/quiz-server for startup, internal/quiz for the logic, internal/web for the handlers and embedded HTML, internal/api for generated code.~~
+- ~~Generated files: commit the OpenAPI spec and the generated Go code. One `go:generate` or Makefile target runs TypeSpec and then oapi-codegen, so a plain `go build` works without Node.~~
+- ~~Phase 1 leftovers: the radio-button options and `POST /answer` were deferred to this phase. The page now uses radio buttons, and the JSON API's `POST /answers` replaces the old route name.~~
 
 #### Tasks
 
@@ -46,5 +46,5 @@ Added beyond the original plan:
 3. ~~Define the quiz API in TypeSpec.~~
 4. ~~Generate the OpenAPI specification from TypeSpec.~~
 5. ~~Use oapi-codegen to generate the Go server types and strict-server interface from OpenAPI.~~
-6. Integrate the quiz logic with the generated server, port the existing tests, and verify the endpoints with tests.
-7. Point the HTML page at the JSON API, use radio buttons for the options, and re-check the full flow in a browser.
+6. ~~Integrate the quiz logic with the generated server, port the existing tests, and verify the endpoints with tests.~~
+7. ~~Point the HTML page at the JSON API, use radio buttons for the options, and re-check the full flow in a browser.~~

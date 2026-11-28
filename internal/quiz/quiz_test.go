@@ -268,3 +268,25 @@ func assertLastAnswer(t *testing.T, got, want *AnswerResult) {
 		t.Errorf("LastAnswer = %+v, want %+v", *got, *want)
 	}
 }
+
+func Test_IsAnswerCorrect(t *testing.T) {
+	question := Question{CorrectAnswer: "red"}
+
+	tests := []struct {
+		name     string
+		answer   string
+		expected bool
+	}{
+		{name: "exact answer", answer: "red", expected: true},
+		{name: "different case", answer: "RED", expected: true},
+		{name: "incorrect answer", answer: "blue", expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsAnswerCorrect(question, tt.answer); got != tt.expected {
+				t.Errorf("IsAnswerCorrect(%q) = %t, want %t", tt.answer, got, tt.expected)
+			}
+		})
+	}
+}
