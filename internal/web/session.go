@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -11,6 +12,9 @@ import (
 )
 
 const sessionTTL = time.Hour
+
+// cleanupInterval is how often RunCleanup removes expired sessions.
+const cleanupInterval = time.Minute
 
 // DefaultMaxSessions is how many sessions a QuizStore holds at once unless MaxSessions says otherwise.
 const DefaultMaxSessions = 1000
@@ -97,6 +101,22 @@ func (s *QuizStore) CleanupExpired(now time.Time) int {
 	defer s.mu.Unlock()
 
 	return s.removeExpiredLocked(now)
+}
+
+// RunCleanup removes expired sessions every cleanupInterval until ctx is
+// cancelled.
+func (s *QuizStore) RunCleanup(ctx context.Context) {
+	ticker := time.NewTicker(cleanupInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			s.CleanupExpired(now)
+		}
+	}
 }
 
 func (s *QuizStore) maxSessions() int {

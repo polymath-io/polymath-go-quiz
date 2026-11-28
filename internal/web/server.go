@@ -1,0 +1,72 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"time"
+
+	"quiz.com/internal/quiz"
+)
+
+const shutdownTimeout = 10 * time.Second
+
+// NewHandler returns the full application: the JSON API under /api and the
+// HTML pages everywhere else.
+func NewHandler(store *QuizStore, questions []quiz.Question) (http.Handler, error) {
+	apiHandler, err := NewAPIHandler(store, questions)
+	if err != nil {
+		return nil, fmt.Errorf("create API handler: %w", err)
+	}
+
+	// The API handler registers its own /api routes, so it is mounted without
+	// stripping the prefix.
+	mux := http.NewServeMux()
+	mux.Handle(apiBaseURL+"/", apiHandler)
+	mux.Handle("/", NewSessionQuizHandler(store, questions))
+
+	return mux, nil
+}
+
+// Serve serves handler on ln until ctx is cancelled, then shuts down
+// gracefully, waiting up to shutdownTimeout for requests in flight.
+func Serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	serveErr := make(chan error, 1)
+
+	go func() {
+		log.Printf("Server listening on %s", ln.Addr())
+		serveErr <- srv.Serve(ln)
+	}()
+
+	select {
+	case err := <-serveErr:
+		return err
+	case <-ctx.Done():
+	}
+
+	log.Println("Shutting down")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+
+	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+
+	return nil
+}
