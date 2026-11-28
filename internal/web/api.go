@@ -1,0 +1,189 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+
+	"quiz.com/internal/api"
+	"quiz.com/internal/quiz"
+)
+
+// apiBaseURL is the prefix the JSON API is served under, matching the spec's
+// server URL.
+const apiBaseURL = "/api"
+
+// APIServer implements the generated strict-server interface on top of the
+// session store.
+type APIServer struct {
+	store     *QuizStore
+	questions []quiz.Question
+}
+
+var _ api.StrictServerInterface = (*APIServer)(nil)
+
+// NewAPIHandler returns the JSON API, with routes under /api.
+func NewAPIHandler(store *QuizStore, questions []quiz.Question) http.Handler {
+	server := &APIServer{store: store, questions: questions}
+	strict := api.NewStrictHandlerWithOptions(server, nil, api.StrictHTTPServerOptions{
+		RequestErrorHandlerFunc:  apiRequestError,
+		ResponseErrorHandlerFunc: apiInternalError,
+	})
+
+	return api.HandlerWithOptions(strict, api.StdHTTPServerOptions{
+		BaseURL:          apiBaseURL,
+		ErrorHandlerFunc: apiRequestError,
+	})
+}
+
+// The generated defaults write err.Error() as plain text, which can reveal
+// internal details. These handlers send JSON with fixed messages and only log
+// the error. They log r.Pattern rather than the path, so the quiz ID, which
+// works as a bearer key, stays out of the log.
+
+// apiRequestError handles a request the generated code could not bind, such
+// as a malformed path parameter or JSON body.
+func apiRequestError(w http.ResponseWriter, r *http.Request, err error) {
+	log.Printf("api: %s: bad request: %v", r.Pattern, err)
+	writeAPIError(w, http.StatusBadRequest, "invalid request")
+}
+
+// apiInternalError handles an error returned by an APIServer method or while
+// writing its response.
+func apiInternalError(w http.ResponseWriter, r *http.Request, err error) {
+	log.Printf("api: %s: internal error: %v", r.Pattern, err)
+	writeAPIError(w, http.StatusInternalServerError, "internal server error")
+}
+
+func writeAPIError(w http.ResponseWriter, status int, message string) {
+	body, err := json.Marshal(api.ErrorBody{Message: message})
+	if err != nil {
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write(body); err != nil {
+		log.Printf("api: could not write error response: %v", err)
+	}
+}
+
+func apiQuizURL(id string) string {
+	return apiBaseURL + "/quizzes/" + id
+}
+
+func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizRequestObject) (api.CreateQuizResponseObject, error) {
+	session, err := s.store.NewSession(s.questions)
+	if err != nil {
+		return nil, fmt.Errorf("create quiz: %w", err)
+	}
+
+	spec, status := session.Quiz.Snapshot()
+	state, err := toQuizState(session.ID, spec, status)
+	if err != nil {
+		return nil, err
+	}
+
+	return api.CreateQuiz201JSONResponse{
+		Body:    state,
+		Headers: api.CreateQuiz201ResponseHeaders{Location: apiQuizURL(session.ID)},
+	}, nil
+}
+
+func (s *APIServer) GetQuiz(ctx context.Context, request api.GetQuizRequestObject) (api.GetQuizResponseObject, error) {
+	session, ok := s.store.Get(request.QuizId)
+	if !ok {
+		return api.GetQuiz404JSONResponse(notFoundBody), nil
+	}
+
+	spec, status := session.Quiz.Snapshot()
+	state, err := toQuizState(session.ID, spec, status)
+	if err != nil {
+		return nil, err
+	}
+
+	return api.GetQuiz200JSONResponse(state), nil
+}
+
+func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRequestObject) (api.SubmitAnswerResponseObject, error) {
+	session, ok := s.store.Get(request.QuizId)
+	if !ok {
+		return api.SubmitAnswer404JSONResponse(notFoundBody), nil
+	}
+	if request.Body == nil {
+		return api.SubmitAnswer400JSONResponse{Message: "request body is required"}, nil
+	}
+
+	outcome := session.Quiz.SubmitAnswer(request.Body.Answer)
+	switch outcome.Result {
+	case quiz.SubmitAccepted:
+		state, err := toQuizState(session.ID, outcome.Spec, outcome.Status)
+		if err != nil {
+			return nil, err
+		}
+		return api.SubmitAnswer200JSONResponse(state), nil
+	case quiz.SubmitInvalidOption:
+		return api.SubmitAnswer400JSONResponse{Message: "answer must be one of the current question's options"}, nil
+	case quiz.SubmitDone:
+		return api.SubmitAnswer409JSONResponse{Message: "quiz is already done; restart it to play again"}, nil
+	case quiz.SubmitNoQuestion:
+		return nil, fmt.Errorf("submit answer: no current question at index %d", outcome.Status.CurrentQuestion)
+	default:
+		return nil, fmt.Errorf("submit answer: unexpected result %d", outcome.Result)
+	}
+}
+
+func (s *APIServer) RestartQuiz(ctx context.Context, request api.RestartQuizRequestObject) (api.RestartQuizResponseObject, error) {
+	session, ok := s.store.Get(request.QuizId)
+	if !ok {
+		return api.RestartQuiz404JSONResponse(notFoundBody), nil
+	}
+
+	spec, status := session.Quiz.Restart()
+	state, err := toQuizState(session.ID, spec, status)
+	if err != nil {
+		return nil, err
+	}
+
+	return api.RestartQuiz200JSONResponse(state), nil
+}
+
+var notFoundBody = api.ErrorBody{Message: "quiz not found"}
+
+// toQuizState converts a quiz snapshot to its API form. The correct answer is
+// never copied out.
+func toQuizState(id string, spec quiz.QuizSpec, status quiz.QuizStatus) (api.QuizState, error) {
+	total := len(spec.Questions)
+	if status.CurrentQuestion < 0 || status.CurrentQuestion >= total {
+		return api.QuizState{}, fmt.Errorf("quiz state: question index %d out of range [0, %d)", status.CurrentQuestion, total)
+	}
+
+	state := api.QuizState{
+		Id:             id,
+		Phase:          api.InProgress,
+		QuestionNumber: int32(status.CurrentQuestion + 1),
+		TotalQuestions: int32(total),
+	}
+
+	if status.Phase == quiz.QuizPhaseDone {
+		state.Phase = api.Done
+	} else {
+		question := spec.Questions[status.CurrentQuestion]
+		state.Question = &api.Question{
+			Prompt:  question.Prompt,
+			Options: append([]string(nil), question.Options...),
+		}
+	}
+
+	if status.LastAnswer != nil {
+		state.LastAnswer = &api.LastAnswer{
+			Correct: status.LastAnswer.Correct,
+			Message: status.LastAnswer.Message,
+		}
+	}
+
+	return state, nil
+}

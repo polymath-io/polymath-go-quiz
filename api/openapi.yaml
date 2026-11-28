@@ -131,7 +131,9 @@ paths:
   /quizzes/{quizId}/restart:
     post:
       operationId: restartQuiz
-      description: Reset the quiz to its first question and clear the previous result.
+      description: |-
+        Reset the quiz to its first question and clear the previous result. Works
+        in any phase, including after the quiz is done.
       parameters:
         - $ref: '#/components/parameters/QuizPath'
       responses:

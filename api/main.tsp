@@ -160,7 +160,10 @@ interface Quizzes {
     | UnsupportedMediaTypeError
     | InternalServerError;
 
-  /** Reset the quiz to its first question and clear the previous result. */
+  /**
+   * Reset the quiz to its first question and clear the previous result. Works
+   * in any phase, including after the quiz is done.
+   */
   @post
   @route("{quizId}/restart")
   @operationId("restartQuiz")
