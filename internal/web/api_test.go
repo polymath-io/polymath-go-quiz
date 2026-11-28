@@ -48,7 +48,7 @@ func Test_APINewQuizState(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := NewAPIHandler(&QuizStore{}, apiTestQuestions)
+			handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
 			id := ""
 			if strings.Contains(tt.target, "{id}") {
 				id = createAPIQuiz(t, handler)
@@ -139,7 +139,7 @@ func Test_APISubmitAnswer(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := NewAPIHandler(&QuizStore{}, apiTestQuestions)
+			handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
 			id := createAPIQuiz(t, handler)
 			bystander := createAPIQuiz(t, handler)
 			submitAPIAnswers(t, handler, id, tt.before)
@@ -174,7 +174,7 @@ func Test_APIRestartQuiz(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := NewAPIHandler(&QuizStore{}, apiTestQuestions)
+			handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
 			id := createAPIQuiz(t, handler)
 			submitAPIAnswers(t, handler, id, tt.before)
 
@@ -190,7 +190,7 @@ func Test_APIRestartQuiz(t *testing.T) {
 }
 
 func Test_APIRejectsUnknownQuiz(t *testing.T) {
-	handler := NewAPIHandler(&QuizStore{}, apiTestQuestions)
+	handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
 	const unknown = "/api/quizzes/00000000-0000-4000-8000-000000000000"
 
 	tests := []struct {
@@ -248,8 +248,8 @@ func Test_APIErrorsHideInternalDetails(t *testing.T) {
 			target:      "/api/quizzes/{id}/answers",
 			body:        `{"answer":`,
 			wantStatus:  http.StatusBadRequest,
-			wantMessage: "invalid request",
-			wantLogged:  "can't decode JSON body",
+			wantMessage: "invalid request body",
+			wantLogged:  "unexpected end of JSON input",
 		},
 	}
 
@@ -260,7 +260,7 @@ func Test_APIErrorsHideInternalDetails(t *testing.T) {
 			t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
 			store := &QuizStore{}
-			handler := NewAPIHandler(store, tt.questions)
+			handler := newTestAPIHandler(t, store, tt.questions)
 
 			id := ""
 			if strings.Contains(tt.target, "{id}") {
@@ -396,4 +396,13 @@ func assertAPIError(t *testing.T, response *httptest.ResponseRecorder, wantStatu
 		t.Errorf("error body %q has no message", response.Body)
 	}
 	return body.Message
+}
+
+func newTestAPIHandler(t *testing.T, store *QuizStore, questions []quiz.Question) http.Handler {
+	t.Helper()
+	handler, err := NewAPIHandler(store, questions)
+	if err != nil {
+		t.Fatalf("NewAPIHandler: %v", err)
+	}
+	return handler
 }
