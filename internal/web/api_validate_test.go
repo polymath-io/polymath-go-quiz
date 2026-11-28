@@ -3,6 +3,7 @@ package web
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -182,6 +183,7 @@ func Test_APIBodyLimitOnRealServer(t *testing.T) {
 
 	tests := []struct {
 		name        string
+		suffix      string   // path after the quiz ID, "/answers" if empty
 		headers     []string // after Host and Content-Type
 		body        string   // sent as is, so chunked bodies must be encoded
 		wantStatus  int
@@ -195,6 +197,16 @@ func Test_APIBodyLimitOnRealServer(t *testing.T) {
 			wantStatus: http.StatusRequestEntityTooLarge, wantMessage: "request body is too large"},
 		{name: "chunked over the limit", headers: []string{"Transfer-Encoding: chunked"}, body: chunked(tooLarge),
 			wantStatus: http.StatusRequestEntityTooLarge, wantMessage: "request body is too large"},
+		// Operations without a declared body are limited too.
+		{name: "restart: known length over the limit", suffix: "/restart",
+			headers: []string{contentLength(tooLarge)}, body: tooLarge,
+			wantStatus: http.StatusRequestEntityTooLarge, wantMessage: "request body is too large"},
+		{name: "restart: chunked over the limit", suffix: "/restart",
+			headers: []string{"Transfer-Encoding: chunked"}, body: chunked(tooLarge),
+			wantStatus: http.StatusRequestEntityTooLarge, wantMessage: "request body is too large"},
+		{name: "restart: chunked within the limit", suffix: "/restart",
+			headers: []string{"Transfer-Encoding: chunked"}, body: chunked(answer),
+			wantStatus: http.StatusOK},
 		// With both headers, net/http follows RFC 9112: chunked wins and
 		// Content-Length is dropped, so a small Content-Length cannot sneak a
 		// large body past the limit.
@@ -232,7 +244,8 @@ func Test_APIBodyLimitOnRealServer(t *testing.T) {
 				t.Fatalf("decode created quiz: %v", err)
 			}
 
-			request := "POST /api/quizzes/" + state.Id + "/answers HTTP/1.1\r\n" +
+			suffix := cmp.Or(tt.suffix, "/answers")
+			request := "POST /api/quizzes/" + state.Id + suffix + " HTTP/1.1\r\n" +
 				"Host: quiz.test\r\nContent-Type: application/json\r\n" +
 				strings.Join(append(tt.headers, ""), "\r\n") + "\r\n" + tt.body
 			response := rawRoundTrip(t, server.Listener.Addr().String(), request)

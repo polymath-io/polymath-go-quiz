@@ -81,6 +81,10 @@ func newAPIValidator() (func(http.Handler) http.Handler, error) {
 					writeAPIError(w, status, message)
 					return
 				}
+			} else if status, message, err := drainBody(r); err != nil {
+				log.Printf("api: %s %s: %s: %v", r.Method, route.Path, message, err)
+				writeAPIError(w, status, message)
+				return
 			}
 
 			input := &openapi3filter.RequestValidationInput{
@@ -116,6 +120,23 @@ func findRoute(router routers.Router, r *http.Request) (*routers.Route, map[stri
 		return nil, nil, &routers.RouteError{Reason: routers.ErrPathNotFound.Error()}
 	}
 	return route, pathParams, nil
+}
+
+// drainBody reads the rest of r's body, which is already capped at
+// maxAPIBodyBytes, for an operation that declares none. MaxBytesReader only
+// enforces its limit on reads, and a chunked body has no Content-Length to
+// check up front, so without this read an oversized body would reach the
+// handler unchecked. On failure it returns the status, the fixed message to
+// send and the error to log.
+func drainBody(r *http.Request) (int, string, error) {
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return http.StatusRequestEntityTooLarge, tooLargeMessage, err
+		}
+		return http.StatusBadRequest, "invalid request body", fmt.Errorf("read body: %w", err)
+	}
+	return 0, "", nil
 }
 
 // bufferJSONBody reads r's body, which is already capped at maxAPIBodyBytes,
