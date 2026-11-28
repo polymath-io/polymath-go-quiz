@@ -48,3 +48,16 @@ Added beyond the original plan:
 5. ~~Use oapi-codegen to generate the Go server types and strict-server interface from OpenAPI.~~
 6. ~~Integrate the quiz logic with the generated server, port the existing tests, and verify the endpoints with tests.~~
 7. ~~Point the HTML page at the JSON API, use radio buttons for the options, and re-check the full flow in a browser.~~
+
+### Phase 3
+
+- Questions file: YAML, because it is easy to edit by hand and allows comments. The default file is embedded, so a plain `go run` still works; a `-questions` flag loads another file. The existing `ValidateQuestions` checks it at startup.
+- Load test: a separate Go tool, `cmd/quiz-load`, that hits a server URL. It is too slow for CI, so a short smoke run of the tool is a normal test.
+- Load test sessions: each user starts one quiz and then repeats answer-all and restart. The store holds at most 1000 quizzes for an hour, so a new quiz per cycle would hit the cap and measure only the 503.
+
+#### Tasks
+
+1. Load the quiz questions from a YAML file instead of the code.
+2. Add a load test: 1000 simultaneous users for 120 seconds, each repeating answer-all and restart with random answers and random pauses, each cycle lasting at most 10 seconds. Report status counts, errors, and p50/p95/p99 latency; fail on any 5xx, transport error, or wrong state.
+3. Add a soak test: run the load test for an hour or more and watch memory and goroutine counts, to catch slow leaks such as sessions that cleanup never removes.
+4. Add a stress and spike test: raise the load until the server breaks, and jump from 0 to 2000 users at once, to find the limit and check that the server fails gracefully (503, not a crash).
