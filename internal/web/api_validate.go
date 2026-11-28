@@ -140,7 +140,12 @@ func bufferJSONBody(r *http.Request) (int, string, error) {
 			return http.StatusBadRequest, "invalid request body", fmt.Errorf("decode body: %w", err)
 		}
 	}
-	r.Body = io.NopCloser(bytes.NewReader(data))
+	// Keep Body, GetBody and ContentLength consistent, so anything later that
+	// rereads the body through GetBody gets the same bytes.
+	r.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	}
+	r.Body, _ = r.GetBody()
 	r.ContentLength = int64(len(data))
 	return 0, "", nil
 }

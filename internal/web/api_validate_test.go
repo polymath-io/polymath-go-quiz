@@ -1,14 +1,21 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"quiz.com/internal/api"
 )
 
 func Test_APIValidatesRequests(t *testing.T) {
@@ -164,4 +171,130 @@ func Test_APIRejectedAnswerLeavesQuizUnchanged(t *testing.T) {
 			assertState(t, getAPIQuiz(t, handler, id), initialState)
 		})
 	}
+}
+
+// Test_APIBodyLimitOnRealServer sends raw requests through a real net/http
+// server, which the recorder-based tests skip, so its parsing of
+// Content-Length and Transfer-Encoding is covered too.
+func Test_APIBodyLimitOnRealServer(t *testing.T) {
+	answer := `{"answer":"red"}`
+	tooLarge := `{"answer":"red","pad":"` + strings.Repeat("x", maxAPIBodyBytes) + `"}`
+
+	tests := []struct {
+		name        string
+		headers     []string // after Host and Content-Type
+		body        string   // sent as is, so chunked bodies must be encoded
+		wantStatus  int
+		wantMessage string // checked when the API, not net/http, answers
+	}{
+		{name: "known length", headers: []string{contentLength(answer)}, body: answer,
+			wantStatus: http.StatusOK},
+		{name: "chunked", headers: []string{"Transfer-Encoding: chunked"}, body: chunked(answer),
+			wantStatus: http.StatusOK},
+		{name: "known length over the limit", headers: []string{contentLength(tooLarge)}, body: tooLarge,
+			wantStatus: http.StatusRequestEntityTooLarge, wantMessage: "request body is too large"},
+		{name: "chunked over the limit", headers: []string{"Transfer-Encoding: chunked"}, body: chunked(tooLarge),
+			wantStatus: http.StatusRequestEntityTooLarge, wantMessage: "request body is too large"},
+		// With both headers, net/http follows RFC 9112: chunked wins and
+		// Content-Length is dropped, so a small Content-Length cannot sneak a
+		// large body past the limit.
+		{name: "both Content-Length and chunked",
+			headers: []string{contentLength(answer), "Transfer-Encoding: chunked"}, body: chunked(answer),
+			wantStatus: http.StatusOK},
+		{name: "small Content-Length with chunked body over the limit",
+			headers: []string{contentLength(answer), "Transfer-Encoding: chunked"}, body: chunked(tooLarge),
+			wantStatus: http.StatusRequestEntityTooLarge, wantMessage: "request body is too large"},
+		// net/http rejects these before the handler runs.
+		{name: "malformed Content-Length", headers: []string{"Content-Length: 1x"}, body: answer,
+			wantStatus: http.StatusBadRequest},
+		{name: "negative Content-Length", headers: []string{"Content-Length: -1"}, body: answer,
+			wantStatus: http.StatusBadRequest},
+		{name: "conflicting Content-Length values",
+			headers: []string{contentLength(answer), "Content-Length: 1"}, body: answer,
+			wantStatus: http.StatusBadRequest},
+		{name: "unsupported Transfer-Encoding", headers: []string{"Transfer-Encoding: gzip"}, body: answer,
+			wantStatus: http.StatusNotImplemented},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(newTestAPIHandler(t, &QuizStore{}, apiTestQuestions))
+			t.Cleanup(server.Close)
+
+			created, err := http.Post(server.URL+"/api/quizzes", "", nil)
+			if err != nil {
+				t.Fatalf("create quiz: %v", err)
+			}
+			var state api.QuizState
+			err = json.NewDecoder(created.Body).Decode(&state)
+			created.Body.Close()
+			if err != nil {
+				t.Fatalf("decode created quiz: %v", err)
+			}
+
+			request := "POST /api/quizzes/" + state.Id + "/answers HTTP/1.1\r\n" +
+				"Host: quiz.test\r\nContent-Type: application/json\r\n" +
+				strings.Join(append(tt.headers, ""), "\r\n") + "\r\n" + tt.body
+			response := rawRoundTrip(t, server.Listener.Addr().String(), request)
+
+			if response.StatusCode != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", response.StatusCode, tt.wantStatus)
+			}
+			if tt.wantMessage == "" {
+				return
+			}
+			var body api.ErrorBody
+			if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+				t.Fatalf("decode error body: %v", err)
+			}
+			if body.Message != tt.wantMessage {
+				t.Errorf("message = %q, want %q", body.Message, tt.wantMessage)
+			}
+		})
+	}
+}
+
+func contentLength(body string) string {
+	return fmt.Sprintf("Content-Length: %d", len(body))
+}
+
+// chunked encodes body for Transfer-Encoding: chunked in 1 KiB chunks.
+func chunked(body string) string {
+	var encoded strings.Builder
+	for len(body) > 0 {
+		chunk := body[:min(len(body), 1<<10)]
+		body = body[len(chunk):]
+		fmt.Fprintf(&encoded, "%x\r\n%s\r\n", len(chunk), chunk)
+	}
+	encoded.WriteString("0\r\n\r\n")
+	return encoded.String()
+}
+
+// rawRoundTrip writes request to addr as is and reads one response, with its
+// body buffered so the connection can be closed.
+func rawRoundTrip(t *testing.T, addr, request string) *http.Response {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set deadline: %v", err)
+	}
+
+	if _, err := io.WriteString(conn, request); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	return response
 }
