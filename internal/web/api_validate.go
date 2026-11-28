@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"mime"
 	"net/http"
 	"strings"
@@ -77,12 +77,12 @@ func newAPIValidator() (func(http.Handler) http.Handler, error) {
 					return
 				}
 				if status, message, err := bufferJSONBody(r); err != nil {
-					log.Printf("api: %s %s: %s: %v", r.Method, route.Path, message, err)
+					logValidationError(r.Method, route.Path, message, err)
 					writeAPIError(w, status, message)
 					return
 				}
 			} else if status, message, err := drainBody(r); err != nil {
-				log.Printf("api: %s %s: %s: %v", r.Method, route.Path, message, err)
+				logValidationError(r.Method, route.Path, message, err)
 				writeAPIError(w, status, message)
 				return
 			}
@@ -224,8 +224,8 @@ func classifyValidationError(err error) (int, string) {
 func logValidationError(method, routePath, message string, err error) {
 	var requestErr *openapi3filter.RequestError
 	if errors.As(err, &requestErr) && requestErr.Parameter != nil {
-		log.Printf("api: %s %s: %s", method, routePath, message)
+		slog.Info("api: request rejected", "method", method, "route", routePath, "reason", message)
 		return
 	}
-	log.Printf("api: %s %s: %s: %v", method, routePath, message, err)
+	slog.Info("api: request rejected", "method", method, "route", routePath, "reason", message, "err", err)
 }

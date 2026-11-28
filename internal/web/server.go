@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -45,7 +45,7 @@ func Serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
 	serveErr := make(chan error, 1)
 
 	go func() {
-		log.Printf("Server listening on %s", ln.Addr())
+		slog.Info("server listening", "addr", ln.Addr().String())
 		serveErr <- srv.Serve(ln)
 	}()
 
@@ -55,7 +55,7 @@ func Serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
 	case <-ctx.Done():
 	}
 
-	log.Println("Shutting down")
+	slog.Info("shutting down")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()

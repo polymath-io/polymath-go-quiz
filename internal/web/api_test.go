@@ -1,12 +1,9 @@
 package web
 
 import (
-	"bytes"
 	"encoding/json"
-	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -255,9 +252,7 @@ func Test_APIErrorsHideInternalDetails(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var logged bytes.Buffer
-			log.SetOutput(&logged)
-			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			logged := captureLog(t)
 
 			store := &QuizStore{}
 			handler := newTestAPIHandler(t, store, tt.questions)

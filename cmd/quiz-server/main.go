@@ -3,8 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
+	"os"
 	"os/signal"
 	"syscall"
 
@@ -19,7 +20,8 @@ func main() {
 	defer stop()
 
 	if err := run(ctx, listenAddr); err != nil {
-		log.Fatal(err)
+		slog.Error("server stopped", "err", err)
+		os.Exit(1)
 	}
 }
 

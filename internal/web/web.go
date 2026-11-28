@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"quiz.com/internal/quiz"
@@ -68,7 +68,7 @@ func renderQuizPageWithStatus(w http.ResponseWriter, status int, data PageData) 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if _, err := w.Write(body.Bytes()); err != nil {
-		log.Printf("Could not write quiz page: %v", err)
+		slog.Warn("could not write quiz page", "err", err)
 	}
 }
 
@@ -107,7 +107,7 @@ func withSession(store *QuizStore, h func(http.ResponseWriter, *http.Request, *S
 func serveStartPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if _, err := w.Write(startHTML); err != nil {
-		log.Printf("Could not write start page: %v", err)
+		slog.Warn("could not write start page", "err", err)
 	}
 }
 
