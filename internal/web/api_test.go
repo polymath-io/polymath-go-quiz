@@ -1,12 +1,9 @@
 package web
 
 import (
-	"bytes"
 	"encoding/json"
-	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -255,9 +252,7 @@ func Test_APIErrorsHideInternalDetails(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var logged bytes.Buffer
-			log.SetOutput(&logged)
-			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			logged := captureLog(t)
 
 			store := &QuizStore{}
 			handler := newTestAPIHandler(t, store, tt.questions)
@@ -405,4 +400,18 @@ func newTestAPIHandler(t *testing.T, store *QuizStore, questions []quiz.Question
 		t.Fatalf("NewAPIHandler: %v", err)
 	}
 	return handler
+}
+
+func Test_APICreateQuizWhenStoreIsFull(t *testing.T) {
+	handler := newTestAPIHandler(t, &QuizStore{MaxSessions: 1}, apiTestQuestions)
+	first := createAPIQuiz(t, handler)
+
+	response := apiRequest(handler, http.MethodPost, "/api/quizzes", "")
+	assertAPIError(t, response, http.StatusServiceUnavailable)
+	if response.Header().Get("Location") != "" {
+		t.Errorf("Location = %q, want none", response.Header().Get("Location"))
+	}
+
+	// The quiz that was already open keeps working.
+	assertState(t, getAPIQuiz(t, handler, first), initialState)
 }

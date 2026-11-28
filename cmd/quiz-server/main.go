@@ -1,36 +1,53 @@
 package main
 
 import (
-	"log"
-	"net/http"
-	"time"
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"quiz.com/internal/quiz"
 	"quiz.com/internal/web"
 )
 
+const listenAddr = ":8083"
+
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if err := run(ctx, listenAddr); err != nil {
+		slog.Error("server stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+// run serves the quiz on addr until ctx is cancelled.
+func run(ctx context.Context, addr string) error {
 	q1 := quiz.NewQuestion("first color?", "red", []string{"blue", "white", "red"})
 	q2 := quiz.NewQuestion("second color?", "blue", []string{"blue", "white", "red"})
 
 	questions := []quiz.Question{q1, q2}
 	if err := quiz.ValidateQuestions(questions); err != nil {
-		log.Fatalf("invalid quiz questions: %v", err)
+		return fmt.Errorf("invalid quiz questions: %w", err)
 	}
 
 	var store web.QuizStore
 
-	// running on background every minute to remove expired sessions
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			store.CleanupExpired(time.Now())
-		}
-	}()
+	handler, err := web.NewHandler(&store, questions)
+	if err != nil {
+		return err
+	}
 
-	handler := web.NewSessionQuizHandler(&store, questions)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
 
-	log.Println("Server listening on http://localhost:8083")
-	log.Fatal(http.ListenAndServe(":8083", handler))
+	go store.RunCleanup(ctx)
+
+	return web.Serve(ctx, ln, handler)
 }

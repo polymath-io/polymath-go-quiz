@@ -460,3 +460,27 @@ func assertBody(t *testing.T, label, body string, want, absent []string) {
 		}
 	}
 }
+
+func Test_QuizHandlerCreateSessionWhenStoreIsFull(t *testing.T) {
+	handler := NewSessionQuizHandler(&QuizStore{MaxSessions: 1}, []quiz.Question{
+		{Prompt: "Pick a color", CorrectAnswer: "red", Options: []string{"red", "blue"}},
+	})
+
+	tests := []struct {
+		name       string
+		wantStatus int
+	}{
+		{name: "first quiz is created", wantStatus: http.StatusSeeOther},
+		{name: "second quiz is refused", wantStatus: http.StatusServiceUnavailable},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/quizzes", nil))
+			if response.Code != tt.wantStatus {
+				t.Fatalf("POST /quizzes status = %d, want %d", response.Code, tt.wantStatus)
+			}
+		})
+	}
+}

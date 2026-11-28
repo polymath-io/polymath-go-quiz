@@ -3,8 +3,9 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"quiz.com/internal/api"
@@ -55,14 +56,14 @@ func NewAPIHandler(store *QuizStore, questions []quiz.Question) (http.Handler, e
 // apiRequestError handles a request the generated code could not bind, such
 // as a malformed path parameter or JSON body.
 func apiRequestError(w http.ResponseWriter, r *http.Request, err error) {
-	log.Printf("api: %s: bad request: %v", r.Pattern, err)
+	slog.Info("api: bad request", "route", r.Pattern, "err", err)
 	writeAPIError(w, http.StatusBadRequest, "invalid request")
 }
 
 // apiInternalError handles an error returned by an APIServer method or while
 // writing its response.
 func apiInternalError(w http.ResponseWriter, r *http.Request, err error) {
-	log.Printf("api: %s: internal error: %v", r.Pattern, err)
+	slog.Error("api: internal error", "route", r.Pattern, "err", err)
 	writeAPIError(w, http.StatusInternalServerError, "internal server error")
 }
 
@@ -76,7 +77,7 @@ func writeAPIError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
-		log.Printf("api: could not write error response: %v", err)
+		slog.Warn("api: could not write error response", "err", err)
 	}
 }
 
@@ -86,6 +87,10 @@ func apiQuizURL(id string) string {
 
 func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizRequestObject) (api.CreateQuizResponseObject, error) {
 	session, err := s.store.NewSession(s.questions)
+	if errors.Is(err, ErrTooManySessions) {
+		return api.CreateQuiz503JSONResponse{Message: "too many open quizzes, try again later"}, nil
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("create quiz: %w", err)
 	}
