@@ -415,3 +415,28 @@ func Test_APICreateQuizWhenStoreIsFull(t *testing.T) {
 	// The quiz that was already open keeps working.
 	assertState(t, getAPIQuiz(t, handler, first), initialState)
 }
+
+// Test_ToQuizStateRejectsOutOfRangeQuestion checks that a quiz with no questions, or a current question outside the
+// spec, is reported as an error instead of a state, so the API can answer 500 and never indexes past the questions.
+func Test_ToQuizStateRejectsOutOfRangeQuestion(t *testing.T) {
+	tests := []struct {
+		name      string
+		questions []quiz.Question
+		current   int
+	}{
+		{name: "no questions", questions: nil, current: 0},
+		{name: "negative index", questions: apiTestQuestions, current: -1},
+		{name: "index past the last question", questions: apiTestQuestions, current: len(apiTestQuestions)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := quiz.QuizSpec{Questions: tt.questions}
+			status := quiz.QuizStatus{CurrentQuestion: tt.current}
+
+			if _, err := toQuizState("id", spec, status); err == nil {
+				t.Errorf("toQuizState with %d questions at index %d: error = nil, want an error", len(tt.questions), tt.current)
+			}
+		})
+	}
+}
