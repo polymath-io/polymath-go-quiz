@@ -3,8 +3,8 @@
 // server cannot add markup to the page.
 "use strict";
 
-const startPath = "/app/";
-const quizPath = /^\/app\/quizzes\/([^/]+)$/;
+const startPath = "/";
+const quizPath = /^\/quizzes\/([^/]+)$/;
 
 const view = el("div");
 const errorBox = el("p", { role: "alert" });
@@ -94,7 +94,7 @@ async function startQuiz() {
     return;
   }
 
-  location.assign(startPath + "quizzes/" + encodeURIComponent(result.data.id));
+  location.assign("/quizzes/" + encodeURIComponent(result.data.id));
 }
 
 function showState(state) {

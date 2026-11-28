@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -16,11 +17,11 @@ func Test_PagesAreServedWithSecurityHeaders(t *testing.T) {
 		contentType string
 		body        []byte
 	}{
-		{name: "start page", target: "/app/", contentType: "text/html; charset=utf-8", body: appHTML},
-		{name: "quiz page", target: "/app/quizzes/" + id, contentType: "text/html; charset=utf-8", body: appHTML},
-		{name: "quiz page for an unknown quiz", target: "/app/quizzes/unknown",
+		{name: "start page", target: "/", contentType: "text/html; charset=utf-8", body: appHTML},
+		{name: "quiz page", target: "/quizzes/" + id, contentType: "text/html; charset=utf-8", body: appHTML},
+		{name: "quiz page for an unknown quiz", target: "/quizzes/unknown",
 			contentType: "text/html; charset=utf-8", body: appHTML},
-		{name: "script", target: "/app/quiz.js", contentType: "text/javascript; charset=utf-8", body: quizJS},
+		{name: "script", target: "/quiz.js", contentType: "text/javascript; charset=utf-8", body: quizJS},
 	}
 
 	for _, tt := range tests {
@@ -58,10 +59,16 @@ func Test_PagesRejectOtherRequests(t *testing.T) {
 		target     string
 		wantStatus int
 	}{
-		{name: "POST to the start page", method: http.MethodPost, target: "/app/", wantStatus: http.StatusMethodNotAllowed},
-		{name: "POST to the script", method: http.MethodPost, target: "/app/quiz.js", wantStatus: http.StatusMethodNotAllowed},
-		{name: "unknown file", method: http.MethodGet, target: "/app/other.js", wantStatus: http.StatusNotFound},
-		{name: "deeper path", method: http.MethodGet, target: "/app/quizzes/a/b", wantStatus: http.StatusNotFound},
+		{name: "POST to the start page", method: http.MethodPost, target: "/", wantStatus: http.StatusMethodNotAllowed},
+		{name: "POST to the script", method: http.MethodPost, target: "/quiz.js", wantStatus: http.StatusMethodNotAllowed},
+		{name: "unknown file", method: http.MethodGet, target: "/other.js", wantStatus: http.StatusNotFound},
+		{name: "deeper path", method: http.MethodGet, target: "/quizzes/a/b", wantStatus: http.StatusNotFound},
+
+		// The server-rendered form routes and the old /app/ prefix are gone.
+		{name: "old create form", method: http.MethodPost, target: "/quizzes", wantStatus: http.StatusNotFound},
+		{name: "old answer form", method: http.MethodPost, target: "/quizzes/a/answers", wantStatus: http.StatusNotFound},
+		{name: "old restart form", method: http.MethodPost, target: "/quizzes/a/restart", wantStatus: http.StatusNotFound},
+		{name: "old /app/ page", method: http.MethodGet, target: "/app/", wantStatus: http.StatusNotFound},
 	}
 
 	for _, tt := range tests {
@@ -88,4 +95,11 @@ func Test_PageShellHasNoInlineCode(t *testing.T) {
 	if strings.Count(shell, "<script") != strings.Count(shell, "<script src=") {
 		t.Error("page shell has an inline <script>, which the Content-Security-Policy blocks")
 	}
+}
+
+func getPage(handler http.Handler, target string) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
+
+	return response
 }

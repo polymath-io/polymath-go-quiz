@@ -24,9 +24,6 @@ func Test_QuizStoreCreateAndGet(t *testing.T) {
 	}
 
 	assertUUIDv4(t, session.ID)
-	if session.CSRFToken == "" {
-		t.Fatal("NewSession() returned an empty CSRF token")
-	}
 	if remaining := time.Until(session.ExpiresAt); remaining <= 0 || remaining > sessionTTL {
 		t.Errorf("session expiry is in %v, want a future time no more than %v away", remaining, sessionTTL)
 	}
@@ -237,10 +234,6 @@ func Test_QuizStoreCreatesIndependentSessions(t *testing.T) {
 
 			if first.ID == second.ID {
 				t.Fatal("NewSession() returned the same ID for two sessions")
-			}
-
-			if first.CSRFToken == second.CSRFToken {
-				t.Fatal("NewSession() returned the same CSRF token for two sessions")
 			}
 
 			first.Quiz.SubmitAnswer(tt.answer)
