@@ -32,7 +32,9 @@ type Session struct {
 
 // QuizStore manages sessions by ID and protects the registry with a mutex.
 type QuizStore struct {
-	// MaxSessions caps how many sessions the store holds. Zero means DefaultMaxSessions.
+	// MaxSessions caps how many sessions the store holds. Zero or a negative
+	// value means DefaultMaxSessions. Set it before the store is first used
+	// and do not change it afterwards: it is read without locking.
 	MaxSessions int
 
 	mu       sync.RWMutex

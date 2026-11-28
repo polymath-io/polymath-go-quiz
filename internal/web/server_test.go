@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -111,4 +112,63 @@ func newTestHandler(t *testing.T, store *QuizStore) http.Handler {
 	}
 
 	return handler
+}
+
+func Test_ServeClosesConnectionsWhenShutdownTimesOut(t *testing.T) {
+	previous := shutdownTimeout
+	shutdownTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { shutdownTimeout = previous })
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	hang := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	served := make(chan error, 1)
+	go func() { served <- Serve(ctx, ln, hang) }()
+
+	requestErr := make(chan error, 1)
+	go func() {
+		response, err := http.Get("http://" + ln.Addr().String() + "/")
+		if err == nil {
+			response.Body.Close()
+		}
+		requestErr <- err
+	}()
+
+	<-started
+	cancel()
+
+	select {
+	case err := <-served:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Serve = %v, want a wrapped context.DeadlineExceeded", err)
+		}
+
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return after the shutdown timeout")
+	}
+
+	// The stuck request's connection is closed rather than left open.
+	select {
+	case err := <-requestErr:
+		if err == nil {
+			t.Error("request completed, want its connection closed")
+		}
+
+	case <-time.After(5 * time.Second):
+		t.Error("the stuck request's connection is still open")
+	}
 }

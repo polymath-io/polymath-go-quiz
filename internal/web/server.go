@@ -12,7 +12,9 @@ import (
 	"quiz.com/internal/quiz"
 )
 
-const shutdownTimeout = 10 * time.Second
+// shutdownTimeout is how long Serve waits for requests in flight. It is a
+// variable so tests can shorten it.
+var shutdownTimeout = 10 * time.Second
 
 // NewHandler returns the full application: the JSON API under /api and the
 // HTML pages everywhere else.
@@ -61,6 +63,10 @@ func Serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
 	defer cancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
+		// Requests are still running after the timeout: close their
+		// connections instead of leaving them open.
+		_ = srv.Close()
+
 		return fmt.Errorf("shutdown: %w", err)
 	}
 
