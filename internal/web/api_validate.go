@@ -43,7 +43,7 @@ var probeMethods = []string{
 // Every error body is JSON with a fixed message. The validator's own error
 // text is not sent, since it can echo the client's input.
 func newAPIValidator() (func(http.Handler) http.Handler, error) {
-	spec, err := api.GetSwagger()
+	spec, err := api.GetSpec()
 	if err != nil {
 		return nil, fmt.Errorf("load API spec: %w", err)
 	}
