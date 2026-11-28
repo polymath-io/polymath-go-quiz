@@ -2,6 +2,7 @@ package web
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -10,6 +11,12 @@ import (
 )
 
 const sessionTTL = time.Hour
+
+// DefaultMaxSessions is how many sessions a QuizStore holds at once unless MaxSessions says otherwise.
+const DefaultMaxSessions = 1000
+
+// ErrTooManySessions is returned by NewSession when the store is full.
+var ErrTooManySessions = errors.New("too many open quizzes")
 
 // Session associates a quiz and its CSRF token with a unique session ID.
 type Session struct {
@@ -21,12 +28,15 @@ type Session struct {
 
 // QuizStore manages sessions by ID and protects the registry with a mutex.
 type QuizStore struct {
+	// MaxSessions caps how many sessions the store holds. Zero means DefaultMaxSessions.
+	MaxSessions int
+
 	mu       sync.RWMutex
 	sessions map[string]*Session // ID -> session
 }
 
-// NewSession creates a session for a new quiz over questions, which must pass
-// quiz.ValidateQuestions.
+// NewSession creates a session for a new quiz over questions, which must pass quiz.ValidateQuestions.
+// It returns ErrTooManySessions when the store is full even after expired sessions are removed.
 func (s *QuizStore) NewSession(questions []quiz.Question) (*Session, error) {
 	if err := quiz.ValidateQuestions(questions); err != nil {
 		return nil, err
@@ -54,6 +64,13 @@ func (s *QuizStore) NewSession(questions []quiz.Question) (*Session, error) {
 	if s.sessions == nil {
 		s.sessions = make(map[string]*Session)
 	}
+
+	if len(s.sessions) >= s.maxSessions() {
+		s.removeExpiredLocked(time.Now())
+		if len(s.sessions) >= s.maxSessions() {
+			return nil, ErrTooManySessions
+		}
+	}
 	s.sessions[sessionID] = session
 
 	return session, nil
@@ -79,6 +96,19 @@ func (s *QuizStore) CleanupExpired(now time.Time) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	return s.removeExpiredLocked(now)
+}
+
+func (s *QuizStore) maxSessions() int {
+	if s.MaxSessions > 0 {
+		return s.MaxSessions
+	}
+
+	return DefaultMaxSessions
+}
+
+// removeExpiredLocked must be called with s.mu held.
+func (s *QuizStore) removeExpiredLocked(now time.Time) int {
 	removed := 0
 	for id, session := range s.sessions {
 		if !now.Before(session.ExpiresAt) {

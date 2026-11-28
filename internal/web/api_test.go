@@ -406,3 +406,17 @@ func newTestAPIHandler(t *testing.T, store *QuizStore, questions []quiz.Question
 	}
 	return handler
 }
+
+func Test_APICreateQuizWhenStoreIsFull(t *testing.T) {
+	handler := newTestAPIHandler(t, &QuizStore{MaxSessions: 1}, apiTestQuestions)
+	first := createAPIQuiz(t, handler)
+
+	response := apiRequest(handler, http.MethodPost, "/api/quizzes", "")
+	assertAPIError(t, response, http.StatusServiceUnavailable)
+	if response.Header().Get("Location") != "" {
+		t.Errorf("Location = %q, want none", response.Header().Get("Location"))
+	}
+
+	// The quiz that was already open keeps working.
+	assertState(t, getAPIQuiz(t, handler, first), initialState)
+}

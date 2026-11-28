@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	_ "embed"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"html/template"
 	"log"
@@ -114,6 +115,12 @@ func serveStartPage(w http.ResponseWriter, r *http.Request) {
 func createSession(store *QuizStore, questions []quiz.Question) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session, err := store.NewSession(questions)
+		if errors.Is(err, ErrTooManySessions) {
+			http.Error(w, "Too many open quizzes, try again later", http.StatusServiceUnavailable)
+
+			return
+		}
+
 		if err != nil {
 			http.Error(w, "Could not create quiz", http.StatusInternalServerError)
 

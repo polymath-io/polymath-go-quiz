@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -86,6 +87,10 @@ func apiQuizURL(id string) string {
 
 func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizRequestObject) (api.CreateQuizResponseObject, error) {
 	session, err := s.store.NewSession(s.questions)
+	if errors.Is(err, ErrTooManySessions) {
+		return api.CreateQuiz503JSONResponse{Message: "too many open quizzes, try again later"}, nil
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("create quiz: %w", err)
 	}

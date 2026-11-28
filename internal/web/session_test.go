@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -282,5 +283,54 @@ func assertUUIDv4(t *testing.T, id string) {
 
 	if got := decoded[8] >> 6; got != 2 {
 		t.Errorf("session ID variant bits = %b, want 10", got)
+	}
+}
+
+func Test_QuizStoreCapsSessions(t *testing.T) {
+	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red"}}}
+	expired := func(n int) []time.Time { return make([]time.Time, n) } // zero time: long expired
+	active := func(n int) []time.Time {
+		times := make([]time.Time, n)
+		for i := range times {
+			times[i] = time.Now().Add(time.Hour)
+		}
+		return times
+	}
+
+	tests := []struct {
+		name       string
+		max        int         // 0 means the default
+		existing   []time.Time // expiry of each session already in the store
+		wantErr    error
+		wantStored int
+	}{
+		{name: "room left", max: 3, existing: active(2), wantStored: 3},
+		{name: "full", max: 3, existing: active(3), wantErr: ErrTooManySessions, wantStored: 3},
+		{name: "full of expired sessions frees room", max: 3, existing: expired(3), wantStored: 1},
+		{name: "full with one expired session", max: 3, existing: append(active(2), time.Time{}), wantStored: 3},
+		{name: "default limit applies when unset", existing: active(DefaultMaxSessions), wantErr: ErrTooManySessions, wantStored: DefaultMaxSessions},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &QuizStore{MaxSessions: tt.max, sessions: map[string]*Session{}}
+			for i, expiresAt := range tt.existing {
+				id := fmt.Sprintf("existing-%d", i)
+				store.sessions[id] = &Session{ID: id, ExpiresAt: expiresAt}
+			}
+
+			session, err := store.NewSession(questions)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("NewSession() error = %v, want %v", err, tt.wantErr)
+			}
+
+			if (session == nil) != (tt.wantErr != nil) {
+				t.Errorf("NewSession() session = %v, want nil only on error", session)
+			}
+
+			if len(store.sessions) != tt.wantStored {
+				t.Errorf("store holds %d sessions, want %d", len(store.sessions), tt.wantStored)
+			}
+		})
 	}
 }
