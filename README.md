@@ -53,11 +53,28 @@ Added beyond the original plan:
 
 - Questions file: YAML, because it is easy to edit by hand and allows comments. The default file is embedded, so a plain `go run` still works; a `-questions` flag loads another file. The existing `ValidateQuestions` checks it at startup.
 - Load test: a separate Go tool, `cmd/quiz-load`, that hits a server URL. It is too slow for CI, so a short smoke run of the tool is a normal test.
-- Load test sessions: each user starts one quiz and then repeats answer-all and restart. The store holds at most 1000 quizzes for an hour, so a new quiz per cycle would hit the cap and measure only the 503.
+- Load test sessions: each user starts one quiz and then repeats answer-all and restart. The store holds at most 1000 quizzes, so a new quiz per cycle would hit the cap and measure only the 503.
 
 #### Tasks
 
 1. Load the quiz questions from a YAML file instead of the code.
-2. Add a load test: 1000 simultaneous users for 120 seconds, each repeating answer-all and restart with random answers and random pauses, each cycle lasting at most 10 seconds. Report status counts, errors, and p50/p95/p99 latency; fail on any 5xx, transport error, or wrong state.
-3. Add a soak test: run the load test for an hour or more and watch memory and goroutine counts, to catch slow leaks such as sessions that cleanup never removes.
-4. Add a stress and spike test: raise the load until the server breaks, and jump from 0 to 2000 users at once, to find the limit and check that the server fails gracefully (503, not a crash).
+2. Stop one client from filling the quiz store: a security check filled all 1000 slots in 0.33 s, which blocked new visitors with 503 for an hour and logged nothing. Limit how fast one IP can create quizzes (configurable with a flag, so the load test can raise or turn it off; behind a proxy, trust `X-Forwarded-For` only from that proxy, since clients can forge it), expire quizzes after 10-15 minutes without use (reset on each use), and log when the store is full.
+3. Add a load test: 1000 simultaneous users for 120 seconds, each repeating answer-all and restart with random answers and random pauses, each cycle lasting at most 10 seconds. Report status counts, errors, and p50/p95/p99 latency; fail on any 5xx, transport error, or wrong state. The first run records a latency baseline, and a p99 limit is set from it. Run it against a fresh server, or set headroom with a `-max-sessions` flag, because the test uses all 1000 slots and one leftover quiz would cause 503s.
+4. Add a soak test: run the load test for an hour or more and watch memory and goroutine counts, to catch slow leaks such as sessions that cleanup never removes.
+5. Add a stress and spike test: raise the load until the server breaks, and jump from 0 to 2000 users at once, to find the limit and check that the server fails gracefully (503, not a crash).
+6. Run `govulncheck` in CI, pinned to a version (for example `@v1.10.0`) like the other CI tools, so a newly published vulnerability in Go or a dependency fails the next build.
+7. Harden against the DoS findings the load tests did not already cover: cap concurrent connections (for example `netutil.LimitListener`), so a connection flood cannot exhaust the file-descriptor limit on a host with a low `ulimit -n`; add a general per-client request rate limit, or document that a reverse proxy provides one and the connection cap; and keep client addresses out of the logs by logging the rejection reason without the raw error text. (The existing read/write/idle timeouts already stop slow-client and flood attacks.)
+
+### Phase 4
+
+- HTTPS: TLS is the deployment's job, for example a reverse proxy in front of the server; the app itself serves plain HTTP. The quiz ID in the URL is the only key to a quiz, so a real deployment must not skip it.
+
+#### Tasks
+
+1. Add `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` to the API's JSON responses, so a shared proxy cannot keep a copy of a quiz state.
+2. Keep responses small, or document the risk: a slow client that never reads a response larger than the OS network buffers holds a server goroutine until `WriteTimeout` (10 s). Check this once the YAML file can make the question list long.
+3. Add an automated browser test (Playwright) that runs the full quiz flow in CI: start, answer, finish, reload, restart, unknown and malformed quiz IDs, and markup in a prompt shown as text.
+4. Add fuzz tests (`go test -fuzz`) for request bodies, quiz IDs, and the YAML questions loader.
+5. Run `golangci-lint` in CI, pinned to a version like the other CI tools.
+6. Add a "how to run" section to the README: start the server, open the page, regenerate the API code, and run the tests and the load test.
+7. Add diagrams to the README as Mermaid blocks, which GitHub renders and which stay editable as text: the request flow (browser, page script, JSON API, validation, quiz store), the quiz lifecycle (start, answer, done, restart, expiry), the code generation pipeline (TypeSpec to OpenAPI to oapi-codegen), and the CI workflow.
