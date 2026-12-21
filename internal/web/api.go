@@ -71,7 +71,20 @@ func NewAPIHandler(store *QuizStore, questions []quiz.Question, opts ...APIOptio
 		handler = handlerOptions.createRateLimit.Middleware(handler)
 	}
 
+	// Outermost, so every response carries these headers, including 429s and
+	// 503s written before any handler runs. Quiz state must never be cached
+	// by intermediaries, and JSON must not be sniffed as another type.
+	handler = withSecurityHeaders(handler)
+
 	return handler, nil
+}
+
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // The generated defaults write err.Error() as plain text, which can reveal
