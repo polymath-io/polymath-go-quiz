@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -75,6 +76,9 @@ func (s *QuizStore) NewSession(questions []quiz.Question) (*Session, error) {
 	if len(s.sessions) >= s.maxSessions() {
 		s.removeExpiredLocked(time.Now())
 		if len(s.sessions) >= s.maxSessions() {
+			slog.Warn("Quiz store full; rejected new quiz",
+				"sessions", len(s.sessions), "max", s.maxSessions())
+
 			return nil, ErrTooManySessions
 		}
 	}
