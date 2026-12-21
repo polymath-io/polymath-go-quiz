@@ -327,3 +327,33 @@ func Test_QuizStoreCapsSessions(t *testing.T) {
 		})
 	}
 }
+
+func Test_QuizStoreResetsExpiryOnUse(t *testing.T) {
+	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red"}}}
+
+	store := &QuizStore{TTL: 100 * time.Millisecond, sessions: map[string]*Session{}}
+	session, err := store.NewSession(questions)
+	if err != nil {
+		t.Fatalf("NewSession() error = %v", err)
+	}
+
+	originalExpiry := session.ExpiresAt
+
+	time.Sleep(5 * time.Millisecond)
+
+	// A use inside the window must re-anchor the expiry to now+TTL, which is
+	// strictly later than the expiry assigned at creation: an active quiz is
+	// never dropped for lack of recent use.
+	got, ok := store.Get(session.ID)
+	if !ok {
+		t.Fatal("Get() inside the window lost the session")
+	}
+
+	if !got.ExpiresAt.After(originalExpiry) {
+		t.Errorf("expiry %v was not pushed past original expiry %v by a use", got.ExpiresAt, originalExpiry)
+	}
+
+	if remaining := time.Until(got.ExpiresAt); remaining > store.TTL+50*time.Millisecond {
+		t.Errorf("refreshed expiry is in %v, want within %v of now", remaining, store.TTL)
+	}
+}

@@ -11,7 +11,10 @@ import (
 	"quiz.com/internal/quiz"
 )
 
-const sessionTTL = time.Hour
+// sessionTTL is how long a quiz may stay unused before it expires. The window
+// is short so abandoned quizzes free their store slot quickly; every use of a
+// quiz resets the timer.
+const sessionTTL = 15 * time.Minute
 
 // cleanupInterval is how often RunCleanup removes expired sessions.
 const cleanupInterval = time.Minute
@@ -36,6 +39,11 @@ type QuizStore struct {
 	// and do not change it afterwards: it is read without locking.
 	MaxSessions int
 
+	// TTL overrides how long a quiz may stay unused before it expires;
+	// zero or a negative value means sessionTTL. Like MaxSessions, set it
+	// before first use: it is read without locking.
+	TTL time.Duration
+
 	mu       sync.RWMutex
 	sessions map[string]*Session // ID -> session
 }
@@ -55,7 +63,7 @@ func (s *QuizStore) NewSession(questions []quiz.Question) (*Session, error) {
 	session := &Session{
 		ID:        sessionID,
 		Quiz:      quiz.New(questions),
-		ExpiresAt: time.Now().Add(sessionTTL),
+		ExpiresAt: time.Now().Add(s.ttl()),
 	}
 
 	s.mu.Lock()
@@ -79,12 +87,21 @@ func (s *QuizStore) Get(id string) (*Session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	now := time.Now()
 	session, ok := s.sessions[id]
-	if ok && !time.Now().Before(session.ExpiresAt) {
+	if !ok {
+		return nil, false
+	}
+
+	if !now.Before(session.ExpiresAt) {
 		delete(s.sessions, id)
 
 		return nil, false
 	}
+
+	// Any use of the quiz counts as activity: push the expiry out so an active
+	// session is not dropped mid-quiz.
+	session.ExpiresAt = now.Add(s.ttl())
 
 	return session, ok
 }
@@ -120,6 +137,14 @@ func (s *QuizStore) maxSessions() int {
 	}
 
 	return DefaultMaxSessions
+}
+
+func (s *QuizStore) ttl() time.Duration {
+	if s.TTL > 0 {
+		return s.TTL
+	}
+
+	return sessionTTL
 }
 
 // removeExpiredLocked must be called with s.mu held.
