@@ -1,0 +1,13 @@
+# The questions a quiz asks, in order. Every question needs a prompt, the
+# correct answer, and at least two options; the correct answer must be one of
+# them. This file is embedded in the binary and used when no -questions flag
+# is given.
+
+questions:
+  - prompt: "first color?"
+    answer: "red"
+    options: [blue, white, red]
+
+  - prompt: "second color?"
+    answer: "blue"
+    options: [blue, white, red]

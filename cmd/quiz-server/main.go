@@ -20,6 +20,7 @@ const listenAddr = ":8083"
 func main() {
 	createRate := flag.Float64("create-rate-limit", 5, "allowed quiz creations per second per client address; zero or less disables limiting")
 	trustedProxies := flag.String("trusted-proxy", "", "comma-separated IPs or CIDRs of reverse proxies whose X-Forwarded-For header is honored; empty trusts none")
+	questionsPath := flag.String("questions", "", "path to a YAML questions file; empty uses the questions embedded in the binary")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -31,22 +32,29 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := run(ctx, listenAddr, limiter); err != nil {
+	if err := run(ctx, listenAddr, limiter, *questionsPath); err != nil {
 		slog.Error("server stopped", "err", err)
 		os.Exit(1)
 	}
 }
 
 // run serves the quiz on addr until ctx is cancelled, limiting quiz creation
-// per client address with limiter.
-func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter) error {
-	q1 := quiz.NewQuestion("first color?", "red", []string{"blue", "white", "red"})
-	q2 := quiz.NewQuestion("second color?", "blue", []string{"blue", "white", "red"})
+// per client address with limiter. Questions come from questionsPath when it
+// is set, and from the binary otherwise.
+func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter, questionsPath string) error {
+	var questions []quiz.Question
 
-	questions := []quiz.Question{q1, q2}
-	if err := quiz.ValidateQuestions(questions); err != nil {
-		return fmt.Errorf("invalid quiz questions: %w", err)
+	var err error
+	if questionsPath == "" {
+		questions, err = quiz.DefaultQuestions()
+	} else {
+		questions, err = quiz.LoadQuestionsFile(questionsPath)
 	}
+	if err != nil {
+		return err
+	}
+
+	slog.Info("loaded quiz questions", "count", len(questions), "source", sourceName(questionsPath))
 
 	var store web.QuizStore
 
@@ -63,4 +71,13 @@ func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter) error
 	go store.RunCleanup(ctx)
 
 	return web.Serve(ctx, ln, handler)
+}
+
+// sourceName describes where the questions came from, for the startup log.
+func sourceName(questionsPath string) string {
+	if questionsPath == "" {
+		return "embedded"
+	}
+
+	return questionsPath
 }
