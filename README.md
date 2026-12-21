@@ -54,6 +54,7 @@ Added beyond the original plan:
 - Questions file: YAML, because it is easy to edit by hand and allows comments. The default file is embedded, so a plain `go run` still works; a `-questions` flag loads another file. The existing `ValidateQuestions` checks it at startup.
 - Load test: a separate Go tool, `cmd/quiz-load`, that hits a server URL. It is too slow for CI, so a short smoke run of the tool is a normal test.
 - Load test sessions: each user starts one quiz and then repeats answer-all and restart. The store holds at most 1000 quizzes, so a new quiz per cycle would hit the cap and measure only the 503.
+- DoS hardening: `-max-connections` caps simultaneously open connections (default 4096) so a flood cannot exhaust file descriptors, and server connection errors are logged with client addresses redacted. A general per-client request rate limit is left to a reverse proxy in production (for example nginx `limit_req`), because the app already bounds what one client can do: quiz creation is rate limited per address, the store rejects excess sessions, and open connections are capped.
 
 #### Tasks
 
