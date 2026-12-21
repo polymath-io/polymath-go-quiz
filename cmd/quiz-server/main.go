@@ -21,6 +21,7 @@ func main() {
 	createRate := flag.Float64("create-rate-limit", 5, "allowed quiz creations per second per client address; zero or less disables limiting")
 	trustedProxies := flag.String("trusted-proxy", "", "comma-separated IPs or CIDRs of reverse proxies whose X-Forwarded-For header is honored; empty trusts none")
 	questionsPath := flag.String("questions", "", "path to a YAML questions file; empty uses the questions embedded in the binary")
+	maxSessions := flag.Int("max-sessions", web.DefaultMaxSessions, "how many open quizzes the store holds at once; zero or less uses the default")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -32,7 +33,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := run(ctx, listenAddr, limiter, *questionsPath); err != nil {
+	if err := run(ctx, listenAddr, limiter, *questionsPath, *maxSessions); err != nil {
 		slog.Error("server stopped", "err", err)
 		os.Exit(1)
 	}
@@ -40,8 +41,9 @@ func main() {
 
 // run serves the quiz on addr until ctx is cancelled, limiting quiz creation
 // per client address with limiter. Questions come from questionsPath when it
-// is set, and from the binary otherwise.
-func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter, questionsPath string) error {
+// is set, and from the binary otherwise. The store holds at most maxSessions
+// open quizzes.
+func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter, questionsPath string, maxSessions int) error {
 	var questions []quiz.Question
 
 	var err error
@@ -57,6 +59,7 @@ func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter, quest
 	slog.Info("loaded quiz questions", "count", len(questions), "source", sourceName(questionsPath))
 
 	var store web.QuizStore
+	store.MaxSessions = maxSessions
 
 	handler, err := web.NewHandler(&store, questions, web.WithCreateRateLimit(limiter))
 	if err != nil {
