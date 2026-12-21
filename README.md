@@ -58,13 +58,13 @@ Added beyond the original plan:
 
 #### Tasks
 
-1. Load the quiz questions from a YAML file instead of the code.
-2. Stop one client from filling the quiz store: a security check filled all 1000 slots in 0.33 s, which blocked new visitors with 503 for an hour and logged nothing. Limit how fast one IP can create quizzes (configurable with a flag, so the load test can raise or turn it off; behind a proxy, trust `X-Forwarded-For` only from that proxy, since clients can forge it), expire quizzes after 10-15 minutes without use (reset on each use), and log when the store is full.
-3. Add a load test: 1000 simultaneous users for 120 seconds, each repeating answer-all and restart with random answers and random pauses, each cycle lasting at most 10 seconds. Report status counts, errors, and p50/p95/p99 latency; fail on any 5xx, transport error, or wrong state. The first run records a latency baseline, and a p99 limit is set from it. Run it against a fresh server, or set headroom with a `-max-sessions` flag, because the test uses all 1000 slots and one leftover quiz would cause 503s.
-4. Add a soak test: run the load test for an hour or more and watch memory and goroutine counts, to catch slow leaks such as sessions that cleanup never removes.
-5. Add a stress and spike test: raise the load until the server breaks, and jump from 0 to 2000 users at once, to find the limit and check that the server fails gracefully (503, not a crash).
-6. Run `govulncheck` in CI, pinned to a version (for example `@v1.10.0`) like the other CI tools, so a newly published vulnerability in Go or a dependency fails the next build.
-7. Harden against the DoS findings the load tests did not already cover: cap concurrent connections (for example `netutil.LimitListener`), so a connection flood cannot exhaust the file-descriptor limit on a host with a low `ulimit -n`; add a general per-client request rate limit, or document that a reverse proxy provides one and the connection cap; and keep client addresses out of the logs by logging the rejection reason without the raw error text. (The existing read/write/idle timeouts already stop slow-client and flood attacks.)
+1. ~~Load the quiz questions from a YAML file instead of the code.~~
+2. ~~Stop one client from filling the quiz store: a security check filled all 1000 slots in 0.33 s, which blocked new visitors with 503 for an hour and logged nothing. Limit how fast one IP can create quizzes (configurable with a flag, so the load test can raise or turn it off; behind a proxy, trust `X-Forwarded-For` only from that proxy, since clients can forge it), expire quizzes after 10-15 minutes without use (reset on each use), and log when the store is full.~~
+3. ~~Add a load test: 1000 simultaneous users for 120 seconds, each repeating answer-all and restart with random answers and random pauses, each cycle lasting at most 10 seconds. Report status counts, errors, and p50/p95/p99 latency; fail on any 5xx, transport error, or wrong state. The first run records a latency baseline, and a p99 limit is set from it. Run it against a fresh server, or set headroom with a `-max-sessions` flag, because the test uses all 1000 slots and one leftover quiz would cause 503s.~~
+4. ~~Add a soak test: run the load test for an hour or more and watch memory and goroutine counts, to catch slow leaks such as sessions that cleanup never removes.~~
+5. ~~Add a stress and spike test: raise the load until the server breaks, and jump from 0 to 2000 users at once, to find the limit and check that the server fails gracefully (503, not a crash).~~
+6. ~~Run `govulncheck` in CI, pinned to a version (for example `@v1.10.0`) like the other CI tools, so a newly published vulnerability in Go or a dependency fails the next build.~~ (Done with v1.11.0, pinned by commit hash like the other tools; go.mod now requires Go 1.27.5, the first release with fixes for all stdlib vulnerabilities the scan found.)
+7. ~~Harden against the DoS findings the load tests did not already cover: cap concurrent connections (for example `netutil.LimitListener`), so a connection flood cannot exhaust the file-descriptor limit on a host with a low `ulimit -n`; add a general per-client request rate limit, or document that a reverse proxy provides one and the connection cap; and keep client addresses out of the logs by logging the rejection reason without the raw error text. (The existing read/write/idle timeouts already stop slow-client and flood attacks.)~~
 
 ### Phase 4
 
@@ -72,10 +72,132 @@ Added beyond the original plan:
 
 #### Tasks
 
-1. Add `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` to the API's JSON responses, so a shared proxy cannot keep a copy of a quiz state.
+1. ~~Add `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` to the API's JSON responses, so a shared proxy cannot keep a copy of a quiz state.~~
 2. Keep responses small, or document the risk: a slow client that never reads a response larger than the OS network buffers holds a server goroutine until `WriteTimeout` (10 s). Check this once the YAML file can make the question list long.
 3. Add an automated browser test (Playwright) that runs the full quiz flow in CI: start, answer, finish, reload, restart, unknown and malformed quiz IDs, and markup in a prompt shown as text.
-4. Add fuzz tests (`go test -fuzz`) for request bodies, quiz IDs, and the YAML questions loader.
+4. ~~Add fuzz tests (`go test -fuzz`) for request bodies, quiz IDs, and the YAML questions loader.~~ (Three targets; their seed inputs run with plain `go test`.)
 5. Run `golangci-lint` in CI, pinned to a version like the other CI tools.
-6. Add a "how to run" section to the README: start the server, open the page, regenerate the API code, and run the tests and the load test.
-7. Add diagrams to the README as Mermaid blocks, which GitHub renders and which stay editable as text: the request flow (browser, page script, JSON API, validation, quiz store), the quiz lifecycle (start, answer, done, restart, expiry), the code generation pipeline (TypeSpec to OpenAPI to oapi-codegen), and the CI workflow.
+6. ~~Add a "how to run" section to the README: start the server, open the page, regenerate the API code, and run the tests and the load test.~~ (See below.)
+7. ~~Add diagrams to the README as Mermaid blocks, which GitHub renders and which stay editable as text: the request flow (browser, page script, JSON API, validation, quiz store), the quiz lifecycle (start, answer, done, restart, expiry), the code generation pipeline (TypeSpec to OpenAPI to oapi-codegen), and the CI workflow.~~ (See below.)
+
+## How to run
+
+**Requirements:** Go 1.27.5 or newer (`go.mod` requires it; with `GOTOOLCHAIN=auto`, an older Go downloads it automatically). There are no other runtime dependencies: the questions are embedded in the binary, so a plain run works out of the box. Node.js is needed only for regenerating the API code.
+
+### Start the server
+
+```bash
+go run ./cmd/quiz-server
+```
+
+The server listens on `:8083`; open <http://localhost:8083/> in a browser. Useful flags:
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `-questions` | embedded questions | Path to a YAML questions file to load instead of the embedded set |
+| `-create-rate-limit` | 5 | Quiz creations per second per client address; zero or less disables limiting |
+| `-trusted-proxy` | none | Comma-separated IPs or CIDRs whose `X-Forwarded-For` header is honored. Clients can forge that header, so trust it only for a real reverse proxy in front of the app |
+| `-max-sessions` | 1000 | How many open quizzes the store holds at once |
+| `-max-connections` | 4096 | Cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap |
+
+### Tests
+
+```bash
+go test ./...        # unit and contract tests, plus each fuzz target's seed inputs
+go test -race ./...  # the same under the race detector
+```
+
+Fuzz targets do not run continuously; plain `go test` only exercises their seed inputs. To hunt for new bugs, give one a short budget:
+
+```bash
+go test -fuzz=FuzzParseQuestions   -fuzztime=1m ./internal/quiz/
+go test -fuzz=FuzzAPIQuizPath      -fuzztime=1m ./internal/web/
+go test -fuzz=FuzzSubmitAnswerBody -fuzztime=1m ./internal/web/
+```
+
+### Load test
+
+The load test is too slow for CI. Start a server first, then run it against that server, ideally a fresh one: the test uses all store slots, so a leftover quiz would cause 503s (or set headroom with `-max-sessions`).
+
+```bash
+go run ./cmd/quiz-load -url http://localhost:8083 -users 1000 -duration 2m
+```
+
+`-url` is the server root, `-users` the number of concurrent users (default 1000), and `-duration` how long the test runs (default 2m). The tool reports status counts, errors, and p50/p95/p99 latency, and fails on any 5xx, transport error, or wrong state.
+
+### Regenerate the API code
+
+Only needed after editing `api/main.tsp`. The generated `api/openapi.yaml` and `internal/api/api.gen.go` are committed, so a plain `go build` works without Node. To regenerate:
+
+```bash
+npm --prefix api install          # once; needs Node.js
+go generate ./internal/api        # TypeSpec -> openapi.yaml -> oapi-codegen -> api.gen.go
+```
+
+Commit the regenerated files. CI's `generate` job runs the same command and fails when the committed output drifts from `api/main.tsp`.
+
+## Architecture
+
+The diagrams are Mermaid blocks, rendered by GitHub and editable as text.
+
+### Request flow
+
+Every request enters through the connection cap, then a mux splits it into the JSON API under `/api/` or the embedded pages. The API half is checked against the OpenAPI spec before it reaches the generated strict server, which reads and writes the in-memory session store.
+
+```mermaid
+flowchart TD
+    Client["Browser or quiz-load"] --> Listener["Limited listener:<br/>caps simultaneously open connections"]
+    Listener --> Server["http.Server:<br/>read/write/idle timeouts,<br/>error logs with client addresses redacted"]
+    Server --> Mux{"Path prefix"}
+    Mux -->|"/api/"| Headers["Security headers on every response<br/>(Cache-Control no-store, nosniff)"]
+    Headers --> RateLimit["Create-rate limiter per client address<br/>(X-Forwarded-For only from trusted proxies)"]
+    RateLimit --> Validator["OpenAPI validation:<br/>paths, methods, body size and shape"]
+    Validator --> Strict["Generated strict server (oapi-codegen):<br/>routing, typed binding, JSON error bodies"]
+    Strict --> Store["QuizStore: sessions keyed by quiz ID<br/>(capped count, 15-minute TTL)"]
+    Store --> Quiz["Per-session quiz state,<br/>guarded by a mutex"]
+    Mux -->|"/"| Pages["Pages handler:<br/>embedded app HTML and quiz.js"]
+```
+
+### Quiz lifecycle
+
+The quiz ID returned at creation is the only key to a quiz; it appears in every URL from then on. `GET /api/quizzes/{id}` shows the current state, `POST /api/quizzes/{id}/answers` submits an answer (400 for anything that is not one of the current options, 409 once the quiz is done), and `POST /api/quizzes/{id}/restart` starts over.
+
+```mermaid
+stateDiagram-v2
+    [*] --> InProgress: POST /api/quizzes creates a session and returns its ID
+    InProgress --> InProgress: an answer that is one of the current question's options
+    InProgress --> Done: the last question is answered
+    Done --> InProgress: the quiz is restarted
+    note right of InProgress
+        A session expires 15 minutes after its last use,
+        and every answer or restart resets that timer.
+    end note
+```
+
+### Code generation pipeline
+
+Only the first step needs Node; the committed outputs keep a plain `go build` independent of it.
+
+```mermaid
+flowchart LR
+    tsp["api/main.tsp<br/>(TypeSpec)"] --> compile["tsp compile<br/>(npm --prefix api run build, Node.js 22)"]
+    compile --> spec["api/openapi.yaml<br/>(committed)"]
+    spec --> codegen["go tool oapi-codegen<br/>(go generate ./internal/api)"]
+    codegen --> gen["internal/api/api.gen.go<br/>strict-server types (committed)"]
+    gen --> app["cmd/quiz-server and internal/web<br/>implement the generated interface"]
+```
+
+### CI workflow
+
+Three independent jobs run on every push to `main` or `dev` and on every pull request; none depends on another. Each job checks out the code and installs Go from `go.mod`. Actions are pinned to commit SHAs, and each job asks for read-only repository permissions only.
+
+```mermaid
+flowchart LR
+    Trigger["Push to main or dev,<br/>or a pull request"] --> test
+    Trigger --> govulncheck
+    Trigger --> generate
+
+    test --> checkTest["gofmt check, go vet,<br/>go test -race ./..."]
+    govulncheck --> checkVuln["govulncheck, pinned to v1.11.0 by commit:<br/>fails on any reachable known vulnerability"]
+    generate --> checkGen["npm install, go generate ./...,<br/>fails if the generated files changed"]
+```
