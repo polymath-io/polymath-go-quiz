@@ -1,0 +1,246 @@
+package web
+
+import (
+	"log/slog"
+	"math"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+)
+
+// maxTrackedClients caps how many client addresses the limiter remembers at
+// once. Past the cap it drops addresses idle for more than a few minutes, so
+// an attacker rotating source addresses cannot grow the limiter without bound.
+const maxTrackedClients = 1024
+
+// evictionIdle is how long a tracked address may sit untouched before a full
+// sweep removes it.
+const evictionIdle = 5 * time.Minute
+
+// CreateRateLimiter caps how quickly one client address may create quizzes,
+// so a single visitor cannot flood the store (see the Phase 3 hardening task).
+// Each address gets a token bucket: capacity is the configured rate so that
+// many creations per second are allowed in bursts of that size, and tokens
+// refill at the same sustained rate.
+type CreateRateLimiter struct {
+	// rate is allowed creations per second per client; zero or less disables
+	// limiting entirely. Set once before first use: it is read without locking.
+	rate float64
+
+	// trustedProxies are the reverse proxies whose X-Forwarded-For header may
+	// be believed. Empty means no proxy header is ever trusted, and only the
+	// connection address identifies clients.
+	trustedProxies []netip.Prefix
+
+	// clock returns the current time; tests replace it to advance time
+	// deterministically. Never nil in production use.
+	clock func() time.Time
+
+	mu      sync.Mutex
+	buckets map[string]*tokenBucket
+}
+
+// NewCreateRateLimiter returns a limiter allowing rate creations per second
+// per client address. A rate of zero or less disables limiting: every request
+// is allowed. Each trustedProxyEntry must be an IP in CIDR form (10.0.0.0/8)
+// or a bare address (203.0.113.7); entries are checked against the address the
+// server actually sees, so a client cannot forge its way into a trusted proxy.
+func NewCreateRateLimiter(rate float64, trustedProxyEntries []string) (*CreateRateLimiter, error) {
+	var trusted []netip.Prefix
+
+	for _, entry := range trustedProxyEntries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+
+		prefix, err := parseTrustedProxy(entry)
+		if err != nil {
+			return nil, err
+		}
+
+		trusted = append(trusted, prefix)
+	}
+
+	return &CreateRateLimiter{rate: rate, trustedProxies: trusted, clock: time.Now}, nil
+}
+
+func parseTrustedProxy(entry string) (netip.Prefix, error) {
+	prefix, err := netip.ParsePrefix(entry)
+	if err == nil {
+		return prefix.Masked(), nil
+	}
+
+	addr, addrErr := netip.ParseAddr(entry)
+	if addrErr != nil {
+		return netip.Prefix{}, err
+	}
+
+	bits := 32
+	if addr.Is6() {
+		bits = 128
+	}
+
+	return netip.PrefixFrom(addr, bits), nil
+}
+
+// Middleware returns a handler wrapper that enforces the limit on quiz
+// creation requests only; every other request passes through untouched. A
+// rejected client gets 429 with a fixed JSON message and nothing sensitive:
+// not the client address, the quota state, or an internal error string.
+func (l *CreateRateLimiter) Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !l.limitsQuizCreation(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if !l.Allow(l.clientAddress(r)) {
+			writeAPIError(w, http.StatusTooManyRequests, "too many quiz creations; try again later")
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+// limitsQuizCreation reports whether r is a create-quiz request: POST to the
+// collection route, before any per-quiz path parameters.
+func (l *CreateRateLimiter) limitsQuizCreation(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == apiBaseURL+"/quizzes"
+}
+
+// Allow reports whether one more quiz may be created for key right now,
+// consuming a token when it does.
+func (l *CreateRateLimiter) Allow(key string) bool {
+	if l.rate <= 0 {
+		return true
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.clock()
+	bucket, ok := l.buckets[key]
+	if !ok {
+		l.evictStaleLocked(now)
+		bucket = &tokenBucket{tokens: l.capacity(), last: now}
+		if l.buckets == nil {
+			l.buckets = make(map[string]*tokenBucket)
+		}
+		l.buckets[key] = bucket
+	}
+
+	refill(bucket, l.rate, l.capacity(), now)
+	if bucket.tokens < 1 {
+		return false
+	}
+
+	bucket.tokens--
+	return true
+}
+
+// capacity is how many tokens a fresh or fully refilled bucket holds: the
+// configured rate, but never less than one so that even slow rates eventually
+// allow a single request.
+func (l *CreateRateLimiter) capacity() float64 {
+	return math.Max(l.rate, 1)
+}
+
+func (l *CreateRateLimiter) clientAddress(r *http.Request) string {
+	peer, peerOK := parsePeerHost(r.RemoteAddr)
+
+	if peerOK && l.fromTrustedProxy(peer) {
+		// Only a trusted proxy appends entries an outside client cannot forge,
+		// so its last entry is the most recent hop's view of the caller. If it
+		// sent nothing usable, fall back to the address we can see.
+		if addr := lastXForwardedFor(r.Header.Get("X-Forwarded-For")); addr.IsValid() {
+			return addr.String()
+		}
+	}
+
+	if peerOK {
+		return peer.String()
+	}
+
+	// RemoteAddr did not parse; keep the raw value so the key stays unique.
+	return r.RemoteAddr
+}
+
+func (l *CreateRateLimiter) fromTrustedProxy(peer netip.Addr) bool {
+	for _, prefix := range l.trustedProxies {
+		if prefix.Contains(peer) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// lastXForwardedFor returns the rightmost usable address in a comma-separated
+// X-Forwarded-For list, or an invalid address when there is none.
+func lastXForwardedFor(header string) netip.Addr {
+	entries := strings.Split(header, ",")
+
+	for i := len(entries) - 1; i >= 0; i-- {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(entries[i])); err == nil {
+			return addr
+		}
+	}
+
+	return netip.Addr{}
+}
+
+// parsePeerHost splits RemoteAddr into an address, coping with the host:port
+// form net/http always sets and with IPv6 brackets.
+func parsePeerHost(remoteAddr string) (netip.Addr, bool) {
+	if remoteAddr == "" {
+		return netip.Addr{}, false
+	}
+
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+
+	return addr, true
+}
+
+func (l *CreateRateLimiter) evictStaleLocked(now time.Time) {
+	if len(l.buckets) < maxTrackedClients {
+		return
+	}
+
+	removed := 0
+	for key, bucket := range l.buckets {
+		if now.Sub(bucket.last) > evictionIdle {
+			delete(l.buckets, key)
+			removed++
+		}
+	}
+
+	slog.Debug("quiz rate limiter evicted idle clients", "evicted", removed, "tracked", len(l.buckets))
+}
+
+type tokenBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// refill adds tokens for the elapsed time and caps them at capacity, so an
+// idle bucket cannot accumulate an unbounded burst.
+func refill(bucket *tokenBucket, rate float64, capacity float64, now time.Time) {
+	if !bucket.last.IsZero() {
+		elapsed := now.Sub(bucket.last).Seconds()
+		bucket.tokens = math.Min(bucket.tokens+elapsed*rate, capacity)
+	}
+	bucket.last = now
+}

@@ -25,10 +25,30 @@ type APIServer struct {
 
 var _ api.StrictServerInterface = (*APIServer)(nil)
 
+// APIOption customizes the JSON API handler. Options are applied in order;
+// an option given twice wins.
+type APIOption func(*apiHandlerOptions)
+
+type apiHandlerOptions struct {
+	createRateLimit *CreateRateLimiter
+}
+
+// WithCreateRateLimit limits how quickly one client address may create
+// quizzes. A nil limiter, or one with a rate of zero or less, leaves creation
+// unlimited.
+func WithCreateRateLimit(limiter *CreateRateLimiter) APIOption {
+	return func(opts *apiHandlerOptions) { opts.createRateLimit = limiter }
+}
+
 // NewAPIHandler returns the JSON API, with routes under /api. Each request is
 // checked against the OpenAPI spec before it reaches a handler. The error is
 // only non-nil if the embedded spec cannot be loaded.
-func NewAPIHandler(store *QuizStore, questions []quiz.Question) (http.Handler, error) {
+func NewAPIHandler(store *QuizStore, questions []quiz.Question, opts ...APIOption) (http.Handler, error) {
+	handlerOptions := apiHandlerOptions{}
+	for _, opt := range opts {
+		opt(&handlerOptions)
+	}
+
 	validate, err := newAPIValidator()
 	if err != nil {
 		return nil, err
@@ -45,7 +65,13 @@ func NewAPIHandler(store *QuizStore, questions []quiz.Question) (http.Handler, e
 		ErrorHandlerFunc: apiRequestError,
 	})
 
-	return validate(routes), nil
+	handler := validate(routes)
+	if handlerOptions.createRateLimit != nil {
+		// The limiter runs first so that a flood cannot reach the validator.
+		handler = handlerOptions.createRateLimit.Middleware(handler)
+	}
+
+	return handler, nil
 }
 
 // The generated defaults write err.Error() as plain text, which can reveal

@@ -28,6 +28,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/QuizState'
+        '429':
+          description: One client made too many requests in a short time; the request was rejected before any work started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
         '500':
           description: An unexpected server error. The message does not reveal internal details.
           content:

@@ -39,6 +39,7 @@ func Test_APIResponsesMatchSpec(t *testing.T) {
 		name        string
 		store       *QuizStore
 		noQuestions bool // build the handler over no questions, which the store rejects
+		opts        []APIOption
 		prepare     func(t *testing.T, handler http.Handler, store *QuizStore, id string)
 		method      string
 		target      string // {id} is replaced by the quiz's ID
@@ -47,6 +48,9 @@ func Test_APIResponsesMatchSpec(t *testing.T) {
 		wantStatus  int
 	}{
 		{name: "create", method: http.MethodPost, target: "/api/quizzes", wantStatus: http.StatusCreated},
+		{name: "create when rate limited", opts: []APIOption{WithCreateRateLimit(mustRateLimiter(1))},
+			prepare: func(t *testing.T, h http.Handler, _ *QuizStore, _ string) { createAPIQuiz(t, h) },
+			method:  http.MethodPost, target: "/api/quizzes", wantStatus: http.StatusTooManyRequests},
 		{name: "create when the store is full", store: &QuizStore{MaxSessions: 1},
 			prepare: func(t *testing.T, h http.Handler, _ *QuizStore, _ string) { createAPIQuiz(t, h) },
 			method:  http.MethodPost, target: "/api/quizzes", wantStatus: http.StatusServiceUnavailable},
@@ -101,9 +105,9 @@ func Test_APIResponsesMatchSpec(t *testing.T) {
 				store = &QuizStore{}
 			}
 
-			handler := newTestAPIHandler(t, store, apiTestQuestions)
+			handler := newTestAPIHandler(t, store, apiTestQuestions, tt.opts...)
 			if tt.noQuestions {
-				handler = newTestAPIHandler(t, store, nil)
+				handler = newTestAPIHandler(t, store, nil, tt.opts...)
 			}
 
 			id := ""

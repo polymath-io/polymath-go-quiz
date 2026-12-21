@@ -117,6 +117,12 @@ model ServiceUnavailableError {
   @body body: ErrorBody;
 }
 
+/** One client made too many requests in a short time; the request was rejected before any work started. */
+model TooManyRequestsError {
+  @statusCode _: 429;
+  @body body: ErrorBody;
+}
+
 model CreatedQuiz {
   @statusCode _: 201;
 
@@ -136,7 +142,7 @@ interface Quizzes {
   /** Start a new quiz with its own state. */
   @post
   @operationId("createQuiz")
-  create(): CreatedQuiz | InternalServerError | ServiceUnavailableError;
+  create(): CreatedQuiz | InternalServerError | ServiceUnavailableError | TooManyRequestsError;
 
   /** Get the current state of a quiz. */
   @get
