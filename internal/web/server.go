@@ -37,7 +37,12 @@ func NewHandler(store *QuizStore, questions []quiz.Question, opts ...APIOption) 
 // gracefully, waiting up to shutdownTimeout for requests in flight.
 func Serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
 	srv := &http.Server{
-		Handler:           handler,
+		Handler: handler,
+		// Connection-level errors (timeouts, aborted reads) would otherwise be
+		// printed with the client's IP and port. Route them through slog with
+		// addresses redacted so rejections stay diagnosable without logging
+		// personal data.
+		ErrorLog:          newRedactingErrorLog(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
