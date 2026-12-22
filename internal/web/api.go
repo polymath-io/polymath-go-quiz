@@ -30,7 +30,7 @@ var _ api.StrictServerInterface = (*APIServer)(nil)
 type APIOption func(*apiHandlerOptions)
 
 type apiHandlerOptions struct {
-	createRateLimit       *CreateRateLimiter
+	createRateLimit     *CreateRateLimiter
 	trustedProxyEntries []string
 }
 

@@ -98,7 +98,7 @@ func Test_CreateRateLimiter_ClientAddress(t *testing.T) {
 	tests := []struct {
 		name       string
 		remoteAddr string
-		xff        string // set on a single header line
+		xff        string   // set on a single header line
 		xffLines   []string // or added across several lines, in order
 		want       string
 	}{

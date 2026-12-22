@@ -69,8 +69,8 @@ type QuizStore struct {
 	MaxPerAddress int
 
 	mu            sync.RWMutex
-	sessions       map[string]*Session // ID -> session
-	openByAddress map[string]int       // client address -> quizzes that address holds open
+	sessions      map[string]*Session // ID -> session
+	openByAddress map[string]int      // client address -> quizzes that address holds open
 }
 
 // NewSession creates a session for a new quiz over questions, which must pass
