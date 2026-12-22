@@ -424,3 +424,72 @@ func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
 		}
 	}
 }
+
+// Test_QuizStoreFinishedAndRestartedAccounting covers the accounting edges of
+// the per-address allowance that the API tests cannot reach directly: marking a
+// finished quiz finished twice must not release its slot twice, restarting a
+// quiz that is still counted must be a no-op, and every removal path (expiry,
+// cleanup) must respect whether the session still holds a slot.
+func Test_QuizStoreFinishedAndRestartedAccounting(t *testing.T) {
+	store := &QuizStore{MaxPerAddress: 1}
+	questions := []quiz.Question{{Prompt: "Pick a letter", CorrectAnswer: "a", Options: []string{"a", "b"}}}
+	const addr = "198.51.100.7"
+
+	first, err := store.NewSession(questions, addr)
+	if err != nil {
+		t.Fatalf("NewSession() error = %v", err)
+	}
+	if _, err := store.NewSession(questions, addr); !errors.Is(err, ErrTooManyQuizzesPerAddress) {
+		t.Fatalf("second NewSession() error = %v, want ErrTooManyQuizzesPerAddress", err)
+	}
+
+	// Marking the finished quiz finished again must be a no-op, not a second
+	// release that would give the allowance back for someone else's quiz.
+	store.MarkFinished(first.ID)
+	store.MarkFinished(first.ID)
+	if open := store.openByAddress[addr]; open != 0 {
+		t.Errorf("open slots after finishing twice = %d, want 0", open)
+	}
+
+	// The allowance is free again...
+	second, err := store.NewSession(questions, addr)
+	if err != nil {
+		t.Fatalf("NewSession() after finishing error = %v", err)
+	}
+	if open := store.openByAddress[addr]; open != 1 {
+		t.Errorf("open slots after one more quiz = %d, want 1", open)
+	}
+
+	// ...and an unknown ID changes nothing.
+	store.MarkFinished("does-not-exist")
+	store.MarkRestarted("does-not-exist")
+	if open := store.openByAddress[addr]; open != 1 {
+		t.Errorf("open slots after unknown IDs = %d, want 1", open)
+	}
+
+	// Restarting the finished quiz takes its slot back; the count may go over
+	// the allowance because restart has no error response, and it blocks new
+	// quizzes from that address until those finish or expire.
+	store.MarkRestarted(first.ID)
+	if open := store.openByAddress[addr]; open != 2 {
+		t.Errorf("open slots after restart = %d, want 2", open)
+	}
+	if _, err := store.NewSession(questions, addr); !errors.Is(err, ErrTooManyQuizzesPerAddress) {
+		t.Fatalf("NewSession() while over the allowance error = %v, want ErrTooManyQuizzesPerAddress", err)
+	}
+
+	// Restarting a quiz that is still counted is a no-op.
+	store.MarkRestarted(second.ID)
+	if open := store.openByAddress[addr]; open != 2 {
+		t.Errorf("open slots after restarting a counted quiz = %d, want 2", open)
+	}
+
+	// Expiry and cleanup release only sessions that still hold a slot: both
+	// were counted again by now, so both give their slots back exactly once.
+	if removed := store.CleanupExpired(time.Now().Add(2 * sessionTTL)); removed != 2 {
+		t.Errorf("CleanupExpired() removed %d sessions, want 2", removed)
+	}
+	if len(store.openByAddress) != 0 {
+		t.Errorf("open slots after cleanup = %+v, want none", store.openByAddress)
+	}
+}

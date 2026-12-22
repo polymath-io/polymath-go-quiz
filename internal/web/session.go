@@ -40,13 +40,21 @@ var ErrTooManySessions = errors.New("too many open quizzes")
 var ErrTooManyQuizzesPerAddress = errors.New("too many open quizzes from this address")
 
 // Session associates a quiz with a unique session ID. The unexported address
-// remembers which client address opened it, so closing or expiring the quiz
-// can give that address its allowance back.
+// remembers which client address opened it, so finishing, closing or expiring
+// the quiz can give that address its allowance back.
 type Session struct {
 	ID        string
 	Quiz      *quiz.Quiz
 	ExpiresAt time.Time
 	address   string
+
+	// counted records whether this session still occupies one of its address's
+	// open slots. It is true from creation until the quiz is finished, closed or
+	// expired (MarkFinished / releaseLocked), and true again after Restart brings
+	// a finished quiz back to life (MarkRestarted). A finished quiz keeps its
+	// session in the store — so it stays retrievable until the TTL expires — but
+	// stops counting against the per-address allowance.
+	counted bool
 }
 
 // QuizStore manages sessions by ID and protects the registry with a mutex.
@@ -129,6 +137,7 @@ func (s *QuizStore) NewSession(questions []quiz.Question, address string) (*Sess
 			s.openByAddress = make(map[string]int)
 		}
 		s.openByAddress[address]++
+		session.counted = true
 	}
 
 	return session, nil
@@ -213,13 +222,55 @@ func (s *QuizStore) removeExpiredLocked(now time.Time) int {
 	return removed
 }
 
-// releaseLocked gives one of an address's open quizzes back to its allowance.
-// Must be called with s.mu held for every removal path, so the counters can
-// never drift away from the sessions actually stored.
-func (s *QuizStore) releaseLocked(session *Session) {
-	if session.address == "" || len(s.openByAddress) == 0 {
+// MarkFinished gives one of an address's open slots back for a quiz that has
+// just been answered through. The session itself stays in the store until its
+// TTL expires — a finished quiz is still retrievable — but it no longer counts
+// against the per-address allowance, so the visitor can start another quiz.
+// Unknown IDs and unattributed quizzes are ignored, and finishing twice is a
+// no-op rather than a second release.
+func (s *QuizStore) MarkFinished(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	session, ok := s.sessions[id]
+	if !ok {
 		return
 	}
+
+	s.releaseLocked(session)
+}
+
+// MarkRestarted starts counting a quiz again after Restart has brought it back
+// from the finished phase: the address holds an open quiz once more. If the
+// allowance is already spent, the count goes over rather than being refused —
+// the restart route has no error response for this, and the excess disappears
+// as soon as those quizzes are finished or expire. Unknown IDs, unattributed
+// quizzes and quizzes that are still counted are all no-ops.
+func (s *QuizStore) MarkRestarted(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	session, ok := s.sessions[id]
+	if !ok || session.address == "" || session.counted {
+		return
+	}
+
+	session.counted = true
+	if s.openByAddress == nil {
+		s.openByAddress = make(map[string]int)
+	}
+	s.openByAddress[session.address]++
+}
+
+// releaseLocked gives one of an address's open quizzes back to its allowance.
+// Must be called with s.mu held for every removal path, so the counters can
+// never drift away from the sessions actually stored. A quiz that already gave
+// its slot back (MarkFinished) is skipped, so it can never be released twice.
+func (s *QuizStore) releaseLocked(session *Session) {
+	if session.address == "" || !session.counted {
+		return
+	}
+	session.counted = false
 
 	open := s.openByAddress[session.address] - 1
 	if open > 0 {

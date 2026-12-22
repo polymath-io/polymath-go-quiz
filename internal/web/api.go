@@ -152,7 +152,7 @@ func apiQuizURL(id string) string {
 func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizRequestObject) (api.CreateQuizResponseObject, error) {
 	session, err := s.store.NewSession(s.questions, clientAddressFromContext(ctx))
 	if errors.Is(err, ErrTooManyQuizzesPerAddress) {
-		return api.CreateQuiz429JSONResponse{Message: "too many open quizzes; finish or restart one first"}, nil
+		return api.CreateQuiz429JSONResponse{Message: "too many open quizzes; finish them or let them expire"}, nil
 	}
 	if errors.Is(err, ErrTooManySessions) {
 		return api.CreateQuiz503JSONResponse{Message: "too many open quizzes, try again later"}, nil
@@ -201,6 +201,12 @@ func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRe
 	outcome := session.Quiz.SubmitAnswer(request.Body.Answer)
 	switch outcome.Result {
 	case quiz.SubmitAccepted:
+		if outcome.Status.Phase == quiz.QuizPhaseDone {
+			// The last question has been answered: the quiz no longer occupies one
+			// of its address's open slots, even though it stays in the store until
+			// its TTL expires.
+			s.store.MarkFinished(request.QuizId)
+		}
 		state, err := toQuizState(session.ID, outcome.Spec, outcome.Status)
 		if err != nil {
 			return nil, err
@@ -224,6 +230,8 @@ func (s *APIServer) RestartQuiz(ctx context.Context, request api.RestartQuizRequ
 	}
 
 	spec, status := session.Quiz.Restart()
+	// A restarted quiz is open again, so it takes its address's allowance back.
+	s.store.MarkRestarted(request.QuizId)
 	state, err := toQuizState(session.ID, spec, status)
 	if err != nil {
 		return nil, err

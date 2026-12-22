@@ -482,3 +482,57 @@ func Test_APICreateQuizCapsOpenQuizzesPerAddress(t *testing.T) {
 		t.Fatal("create from a different address returned no ID")
 	}
 }
+
+// Test_APIFinishedQuizFreesAddressSlot pins the counting rule for the
+// per-address allowance: a quiz that has been answered through no longer
+// occupies one of its address's open slots, so the visitor can start another
+// quiz without waiting for the TTL to expire. Restarting takes the slot back,
+// because the address is again holding an open quiz. The store's own total cap
+// is unaffected by any of this: a finished session still occupies a store
+// slot until it expires.
+func Test_APIFinishedQuizFreesAddressSlotAndRestartTakesItAgain(t *testing.T) {
+	store := &QuizStore{MaxPerAddress: 2}
+	handler := newTestAPIHandler(t, store, apiTestQuestions)
+	const addr = "198.51.100.7:54321"
+
+	first := createAPIQuizFrom(t, handler, addr)
+	second := createAPIQuizFrom(t, handler, addr)
+	refused := apiRequestFrom(handler, http.MethodPost, "/api/quizzes", "", addr)
+	message := assertAPIError(t, refused, http.StatusTooManyRequests)
+	if strings.Contains(message, "restart") {
+		t.Errorf("429 message suggests restarting frees a slot, which it does not: %q", message)
+	}
+
+	// Answer the first quiz through; finishing it must hand its allowance back.
+	submitAPIAnswers(t, handler, first, []string{"red", "blue"})
+	if state := getAPIQuiz(t, handler, first); state.Phase != api.Done {
+		t.Fatalf("finished quiz phase = %q, want Done", state.Phase)
+	}
+
+	freed := createAPIQuizFrom(t, handler, addr)
+	if freed == second {
+		t.Fatal("create after finishing returned the same quiz")
+	}
+
+	// Restart the finished quiz: it is open again, so it counts against the
+	// allowance and the next creation from this address is refused.
+	restarted := apiRequest(handler, http.MethodPost, "/api/quizzes/"+first+"/restart", "")
+	if restarted.Code != http.StatusOK {
+		t.Fatalf("restart status = %d, want %d; body %s", restarted.Code, http.StatusOK, restarted.Body)
+	}
+	refusedAgain := apiRequestFrom(handler, http.MethodPost, "/api/quizzes", "", addr)
+	assertAPIError(t, refusedAgain, http.StatusTooManyRequests)
+
+	// The store's total cap still holds even though one quiz is finished:
+	// finishing frees the per-address allowance, never a store slot.
+	totalStore := &QuizStore{MaxPerAddress: -1, MaxSessions: 2}
+	totalHandler := newTestAPIHandler(t, totalStore, apiTestQuestions)
+	a := createAPIQuiz(t, totalHandler)
+	b := createAPIQuiz(t, totalHandler)
+	if b == "" {
+		t.Fatal("second create returned no ID; the store should have held two quizzes")
+	}
+	submitAPIAnswers(t, totalHandler, a, []string{"red", "blue"})
+	full := apiRequestFrom(totalHandler, http.MethodPost, "/api/quizzes", "", "")
+	assertAPIError(t, full, http.StatusServiceUnavailable)
+}
