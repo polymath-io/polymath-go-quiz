@@ -54,7 +54,7 @@ Added beyond the original plan:
 - Questions file: YAML, because it is easy to edit by hand and allows comments. The default file is embedded, so a plain `go run` still works; a `-questions` flag loads another file. The existing `ValidateQuestions` checks it at startup.
 - Load test: a separate Go tool, `cmd/quiz-load`, that hits a server URL. It is too slow for CI, so a short smoke run of the tool is a normal test.
 - Load test sessions: each user starts one quiz and then repeats answer-all and restart. The store holds at most 1000 quizzes, so a new quiz per cycle would hit the cap and measure only the 503.
-- DoS hardening: `-max-connections` caps simultaneously open connections (default 4096) so a flood cannot exhaust file descriptors, and server connection errors are logged with client addresses redacted. A general per-client request rate limit is left to a reverse proxy in production (for example nginx `limit_req`), because the app already bounds what one client can do: quiz creation is rate limited per address, the store rejects excess sessions, and open connections are capped.
+- DoS hardening: `-max-connections` caps simultaneously open connections (default 4096) so a flood cannot exhaust file descriptors, and server connection errors are logged with client addresses redacted. A general per-client request rate limit is left to a reverse proxy in production (for example nginx `limit_req`), because the app already bounds what one client can do: quiz creation is rate limited per address, each address may only hold a limited number of open quizzes at once (`-max-quizzes-per-address`, default 10), so even at the highest allowed creation rate one address cannot fill the store and lock out everyone else, the store rejects excess sessions, and open connections are capped.
 
 #### Tasks
 
@@ -98,6 +98,7 @@ The server listens on `:8083`; open <http://localhost:8083/> in a browser. Usefu
 | `-create-rate-limit` | 5 | Quiz creations per second per client address; zero or less disables limiting |
 | `-trusted-proxy` | none | Comma-separated IPs or CIDRs whose `X-Forwarded-For` header is honored. Clients can forge that header, so trust it only for a real reverse proxy in front of the app |
 | `-max-sessions` | 1000 | How many open quizzes the store holds at once |
+| `-max-quizzes-per-address` | 10 | How many open quizzes one client address may hold at once; raise it where many visitors share an address (NAT, a family behind one router). Zero or less removes the cap |
 | `-max-connections` | 4096 | Cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap |
 
 ### Tests
@@ -117,7 +118,7 @@ go test -fuzz=FuzzSubmitAnswerBody -fuzztime=1m ./internal/web/
 
 ### Load test
 
-The load test is too slow for CI. Start a server first, then run it against that server, ideally a fresh one: the test uses all store slots, so a leftover quiz would cause 503s (or set headroom with `-max-sessions`).
+The load test is too slow for CI. Start a server first, then run it against that server, ideally a fresh one: the test uses all store slots, so a leftover quiz would cause 503s (or set headroom with `-max-sessions`). All its traffic comes from one source address, so the per-address limits apply to it too: raise or remove them with `-create-rate-limit` and `-max-quizzes-per-address` when every simulated user shares your machine's IP.
 
 ```bash
 go run ./cmd/quiz-load -url http://localhost:8083 -users 1000 -duration 2m
@@ -153,7 +154,7 @@ flowchart TD
     Headers --> RateLimit["Create-rate limiter per client address<br/>(X-Forwarded-For only from trusted proxies)"]
     RateLimit --> Validator["OpenAPI validation:<br/>paths, methods, body size and shape"]
     Validator --> Strict["Generated strict server (oapi-codegen):<br/>routing, typed binding, JSON error bodies"]
-    Strict --> Store["QuizStore: sessions keyed by quiz ID<br/>(capped count, 15-minute TTL)"]
+    Strict --> Store["QuizStore: sessions keyed by quiz ID<br/>(capped count, per-address open-slot limit, 15-minute TTL)"]
     Store --> Quiz["Per-session quiz state,<br/>guarded by a mutex"]
     Mux -->|"/"| Pages["Pages handler:<br/>embedded app HTML and quiz.js"]
 ```

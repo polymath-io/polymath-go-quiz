@@ -23,14 +23,30 @@ const cleanupInterval = time.Minute
 // DefaultMaxSessions is how many sessions a QuizStore holds at once unless MaxSessions says otherwise.
 const DefaultMaxSessions = 1000
 
+// DefaultMaxQuizzesPerAddress is how many quizzes one client address may hold
+// open at the same time, so that filling the store at the creation rate limit
+// still cannot lock out every other visitor: past this count the address is
+// refused until one of its quizzes expires or is answered through. Set it on
+// QuizStore.MaxPerAddress; raise it for deployments where many visitors share
+// one address (a home router behind NAT, for example).
+const DefaultMaxQuizzesPerAddress = 10
+
 // ErrTooManySessions is returned by NewSession when the store is full.
 var ErrTooManySessions = errors.New("too many open quizzes")
 
-// Session associates a quiz with a unique session ID.
+// ErrTooManyQuizzesPerAddress is returned by NewSession when the address of the
+// caller already holds the maximum number of open quizzes, even though the
+// store itself has room. A negative MaxPerAddress disables the limit.
+var ErrTooManyQuizzesPerAddress = errors.New("too many open quizzes from this address")
+
+// Session associates a quiz with a unique session ID. The unexported address
+// remembers which client address opened it, so closing or expiring the quiz
+// can give that address its allowance back.
 type Session struct {
 	ID        string
 	Quiz      *quiz.Quiz
 	ExpiresAt time.Time
+	address   string
 }
 
 // QuizStore manages sessions by ID and protects the registry with a mutex.
@@ -45,13 +61,25 @@ type QuizStore struct {
 	// before first use: it is read without locking.
 	TTL time.Duration
 
-	mu       sync.RWMutex
-	sessions map[string]*Session // ID -> session
+	// MaxPerAddress caps how many quizzes one client address may hold open at
+	// once. Zero or a negative value means DefaultMaxQuizzesPerAddress; a
+	// negative value disables the limit for every address, which is what the
+	// server flag maps "disabled" onto. Like the fields above, set it before
+	// first use: it is read without locking.
+	MaxPerAddress int
+
+	mu            sync.RWMutex
+	sessions       map[string]*Session // ID -> session
+	openByAddress map[string]int       // client address -> quizzes that address holds open
 }
 
-// NewSession creates a session for a new quiz over questions, which must pass quiz.ValidateQuestions.
-// It returns ErrTooManySessions when the store is full even after expired sessions are removed.
-func (s *QuizStore) NewSession(questions []quiz.Question) (*Session, error) {
+// NewSession creates a session for a new quiz over questions, which must pass
+// quiz.ValidateQuestions. The address identifies the caller for the per-address
+// allowance; an empty address means unattributed and is never counted or
+// capped. It returns ErrTooManyQuizzesPerAddress when that address already
+// holds MaxPerAddress open quizzes, and ErrTooManySessions when the store is
+// full even after expired sessions are removed.
+func (s *QuizStore) NewSession(questions []quiz.Question, address string) (*Session, error) {
 	if err := quiz.ValidateQuestions(questions); err != nil {
 		return nil, err
 	}
@@ -65,12 +93,24 @@ func (s *QuizStore) NewSession(questions []quiz.Question) (*Session, error) {
 		ID:        sessionID,
 		Quiz:      quiz.New(questions),
 		ExpiresAt: time.Now().Add(s.ttl()),
+		address:   address,
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sessions == nil {
 		s.sessions = make(map[string]*Session)
+	}
+
+	// The per-address allowance is checked first: it is the more specific
+	// rejection, and it keeps one visitor from consuming every store slot.
+	if address != "" && s.maxPerAddress() > 0 {
+		if open := s.openByAddress[address]; open >= s.maxPerAddress() {
+			slog.Warn("Per-address quiz allowance full; rejected new quiz",
+				"open", open, "max", s.maxPerAddress())
+
+			return nil, ErrTooManyQuizzesPerAddress
+		}
 	}
 
 	if len(s.sessions) >= s.maxSessions() {
@@ -82,7 +122,14 @@ func (s *QuizStore) NewSession(questions []quiz.Question) (*Session, error) {
 			return nil, ErrTooManySessions
 		}
 	}
+
 	s.sessions[sessionID] = session
+	if address != "" {
+		if s.openByAddress == nil {
+			s.openByAddress = make(map[string]int)
+		}
+		s.openByAddress[address]++
+	}
 
 	return session, nil
 }
@@ -99,6 +146,7 @@ func (s *QuizStore) Get(id string) (*Session, bool) {
 
 	if !now.Before(session.ExpiresAt) {
 		delete(s.sessions, id)
+		s.releaseLocked(session)
 
 		return nil, false
 	}
@@ -157,11 +205,39 @@ func (s *QuizStore) removeExpiredLocked(now time.Time) int {
 	for id, session := range s.sessions {
 		if !now.Before(session.ExpiresAt) {
 			delete(s.sessions, id)
+			s.releaseLocked(session)
 			removed++
 		}
 	}
 
 	return removed
+}
+
+// releaseLocked gives one of an address's open quizzes back to its allowance.
+// Must be called with s.mu held for every removal path, so the counters can
+// never drift away from the sessions actually stored.
+func (s *QuizStore) releaseLocked(session *Session) {
+	if session.address == "" || len(s.openByAddress) == 0 {
+		return
+	}
+
+	open := s.openByAddress[session.address] - 1
+	if open > 0 {
+		s.openByAddress[session.address] = open
+	} else {
+		delete(s.openByAddress, session.address)
+	}
+}
+
+func (s *QuizStore) maxPerAddress() int {
+	switch {
+	case s.MaxPerAddress < 0:
+		return 0 // unlimited: the check in NewSession is skipped entirely
+	case s.MaxPerAddress > 0:
+		return s.MaxPerAddress
+	default:
+		return DefaultMaxQuizzesPerAddress
+	}
 }
 
 func newSessionID() (string, error) {

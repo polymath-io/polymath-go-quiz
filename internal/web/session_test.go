@@ -17,7 +17,7 @@ func Test_QuizStoreCreateAndGet(t *testing.T) {
 		Prompt:        "Pick a letter",
 		CorrectAnswer: "a",
 		Options:       []string{"a", "b"},
-	}})
+	}}, "")
 
 	if err != nil {
 		t.Fatalf("NewSession() error = %v", err)
@@ -77,7 +77,7 @@ func Test_QuizStoreRejectsInvalidQuestions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var store QuizStore
-			session, err := store.NewSession(tt.questions)
+			session, err := store.NewSession(tt.questions, "")
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("NewSession() error = %v, want %v", err, tt.wantErr)
 			}
@@ -222,12 +222,12 @@ func Test_QuizStoreCreatesIndependentSessions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var store QuizStore
-			first, err := store.NewSession(questions)
+			first, err := store.NewSession(questions, "")
 			if err != nil {
 				t.Fatalf("NewSession() for first session error = %v", err)
 			}
 
-			second, err := store.NewSession(questions)
+			second, err := store.NewSession(questions, "")
 			if err != nil {
 				t.Fatalf("NewSession() for second session error = %v", err)
 			}
@@ -312,7 +312,7 @@ func Test_QuizStoreCapsSessions(t *testing.T) {
 				store.sessions[id] = &Session{ID: id, ExpiresAt: expiresAt}
 			}
 
-			session, err := store.NewSession(questions)
+			session, err := store.NewSession(questions, "")
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("NewSession() error = %v, want %v", err, tt.wantErr)
 			}
@@ -332,7 +332,7 @@ func Test_QuizStoreResetsExpiryOnUse(t *testing.T) {
 	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red"}}}
 
 	store := &QuizStore{TTL: 100 * time.Millisecond, sessions: map[string]*Session{}}
-	session, err := store.NewSession(questions)
+	session, err := store.NewSession(questions, "")
 	if err != nil {
 		t.Fatalf("NewSession() error = %v", err)
 	}
@@ -355,5 +355,72 @@ func Test_QuizStoreResetsExpiryOnUse(t *testing.T) {
 
 	if remaining := time.Until(got.ExpiresAt); remaining > store.TTL+50*time.Millisecond {
 		t.Errorf("refreshed expiry is in %v, want within %v of now", remaining, store.TTL)
+	}
+}
+
+func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
+	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red"}}}
+
+	store := &QuizStore{MaxPerAddress: 2, sessions: map[string]*Session{}}
+
+	first, err := store.NewSession(questions, "192.0.2.1")
+	if err != nil {
+		t.Fatalf("first session from one address: %v", err)
+	}
+	second, err := store.NewSession(questions, "192.0.2.1")
+	if err != nil {
+		t.Fatalf("second session from the same address: %v", err)
+	}
+
+	// The third quiz from the same address is rejected even though the store
+	// as a whole has plenty of room left.
+	third, err := store.NewSession(questions, "192.0.2.1")
+	if !errors.Is(err, ErrTooManyQuizzesPerAddress) {
+		t.Fatalf("third session from the same address: error = %v, want ErrTooManyQuizzesPerAddress", err)
+	}
+	if third != nil {
+		t.Error("NewSession() returned a session alongside the per-address error")
+	}
+
+	// A different address is unaffected by one address holding its share.
+	other, err := store.NewSession(questions, "198.51.100.42")
+	if err != nil {
+		t.Fatalf("session from a different address: %v", err)
+	}
+	if _, ok := store.Get(other.ID); !ok {
+		t.Error("Get() lost the session of a different address")
+	}
+
+	// Expiring the first two quizzes of an address frees its allowance for new
+	// sessions from that same address.
+	store.sessions[first.ID].ExpiresAt = time.Time{}
+	store.sessions[second.ID].ExpiresAt = time.Time{}
+	if removed := store.CleanupExpired(time.Now()); removed != 2 {
+		t.Fatalf("CleanupExpired() removed %d, want 2", removed)
+	}
+
+	replacement, err := store.NewSession(questions, "192.0.2.1")
+	if err != nil {
+		t.Fatalf("session from an address whose quizzes all expired: %v", err)
+	}
+	if replacement.ID == first.ID || replacement.ID == second.ID {
+		t.Error("NewSession() reused an expired session's ID")
+	}
+
+	// An unattributed creation (empty address) is never counted against or
+	// blocked by any address allowance.
+	store = &QuizStore{MaxPerAddress: 1, sessions: map[string]*Session{}}
+	for i := range 5 {
+		if _, err := store.NewSession(questions, ""); err != nil {
+			t.Fatalf("unattributed session %d: %v", i, err)
+		}
+	}
+
+	// A negative cap disables the per-address limit entirely.
+	store = &QuizStore{MaxPerAddress: -1}
+	for i := range 50 {
+		if _, err := store.NewSession(questions, "192.0.2.1"); err != nil {
+			t.Fatalf("unlimited per-address session %d: %v", i, err)
+		}
 	}
 }

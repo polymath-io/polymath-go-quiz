@@ -287,7 +287,17 @@ func Test_APIErrorsHideInternalDetails(t *testing.T) {
 }
 
 func apiRequest(handler http.Handler, method, target, body string) *httptest.ResponseRecorder {
+	return apiRequestFrom(handler, method, target, body, "")
+}
+
+// apiRequestFrom is apiRequest with an explicit RemoteAddr: empty leaves the
+// httptest default, and a value replaces it so tests can vary the source of
+// a request. The per-client-address behaviour keys on this.
+func apiRequestFrom(handler http.Handler, method, target, body, remoteAddr string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, target, strings.NewReader(body))
+	if remoteAddr != "" {
+		request.RemoteAddr = remoteAddr
+	}
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -298,7 +308,12 @@ func apiRequest(handler http.Handler, method, target, body string) *httptest.Res
 
 func createAPIQuiz(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	response := apiRequest(handler, http.MethodPost, "/api/quizzes", "")
+	return createAPIQuizFrom(t, handler, "")
+}
+
+func createAPIQuizFrom(t *testing.T, handler http.Handler, remoteAddr string) string {
+	t.Helper()
+	response := apiRequestFrom(handler, http.MethodPost, "/api/quizzes", "", remoteAddr)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want %d; body %s", response.Code, http.StatusCreated, response.Body)
 	}
@@ -438,5 +453,32 @@ func Test_ToQuizStateRejectsOutOfRangeQuestion(t *testing.T) {
 				t.Errorf("toQuizState with %d questions at index %d: error = nil, want an error", len(tt.questions), tt.current)
 			}
 		})
+	}
+}
+
+// Test_APICreateQuizCapsOpenQuizzesPerAddress checks that one client address
+// cannot hold more open quizzes than MaxPerAddress allows, even when the store
+// as a whole has room: past the cap the create is rejected with 429 and a
+// fixed message, while another address is unaffected.
+func Test_APICreateQuizCapsOpenQuizzesPerAddress(t *testing.T) {
+	const perAddress = 3
+
+	store := &QuizStore{MaxSessions: 50, MaxPerAddress: perAddress}
+	handler := newTestAPIHandler(t, store, apiTestQuestions)
+
+	for range perAddress {
+		id := createAPIQuizFrom(t, handler, "192.0.2.1:54321")
+		assertState(t, getAPIQuiz(t, handler, id), initialState)
+	}
+
+	// Past the cap from that address, even with store room left: 429, fixed
+	// message, and no quiz ID leaking into it.
+	response := apiRequestFrom(handler, http.MethodPost, "/api/quizzes", "", "192.0.2.1:54321")
+	assertAPIError(t, response, http.StatusTooManyRequests)
+
+	// A different address still gets a fresh quiz.
+	id := createAPIQuizFrom(t, handler, "198.51.100.7:54321")
+	if id == "" {
+		t.Fatal("create from a different address returned no ID")
 	}
 }

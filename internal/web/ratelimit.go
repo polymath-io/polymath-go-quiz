@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"log/slog"
 	"math"
 	"net"
@@ -10,6 +11,31 @@ import (
 	"sync"
 	"time"
 )
+
+// clientAddressKey holds the resolved caller address in a request context,
+// set by withClientAddress so handlers below the middleware can tell which
+// client address is asking without parsing headers themselves.
+type clientAddressKey struct{}
+
+// withClientAddress wraps next so every request carries the resolved address of
+// its caller under clientAddressKey. trustedProxies are the proxies whose
+// X-Forwarded-For may be believed; pass nil to resolve from the connection
+// alone. The key is an implementation detail of this package: handlers read it
+// with clientAddressFromContext.
+func withClientAddress(next http.Handler, trustedProxies []netip.Prefix) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), clientAddressKey{}, resolveClientAddress(r, trustedProxies)))
+		next.ServeHTTP(w, r)
+	})
+}
+
+// clientAddressFromContext returns the address withClientAddress resolved for
+// the request behind ctx, or "" when it ran without one (unattributed).
+func clientAddressFromContext(ctx context.Context) string {
+	address, _ := ctx.Value(clientAddressKey{}).(string)
+
+	return address
+}
 
 // maxTrackedClients caps how many client addresses the limiter remembers at
 // once. Past the cap it drops addresses idle for more than a few minutes, so
@@ -49,9 +75,22 @@ type CreateRateLimiter struct {
 // or a bare address (203.0.113.7); entries are checked against the address the
 // server actually sees, so a client cannot forge its way into a trusted proxy.
 func NewCreateRateLimiter(rate float64, trustedProxyEntries []string) (*CreateRateLimiter, error) {
+	trusted, err := parseTrustedProxyEntries(trustedProxyEntries)
+	if err != nil {
+		return nil, err
+	}
+
+	return &CreateRateLimiter{rate: rate, trustedProxies: trusted, clock: time.Now}, nil
+}
+
+// parseTrustedProxyEntries parses a list of trusted proxy entries, skipping
+// blanks. It returns an error for an entry that is neither a CIDR nor a bare
+// address, so bad configuration fails loudly instead of silently trusting
+// nothing.
+func parseTrustedProxyEntries(entries []string) ([]netip.Prefix, error) {
 	var trusted []netip.Prefix
 
-	for _, entry := range trustedProxyEntries {
+	for _, entry := range entries {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
@@ -65,7 +104,7 @@ func NewCreateRateLimiter(rate float64, trustedProxyEntries []string) (*CreateRa
 		trusted = append(trusted, prefix)
 	}
 
-	return &CreateRateLimiter{rate: rate, trustedProxies: trusted, clock: time.Now}, nil
+	return trusted, nil
 }
 
 func parseTrustedProxy(entry string) (netip.Prefix, error) {
@@ -151,9 +190,17 @@ func (l *CreateRateLimiter) capacity() float64 {
 }
 
 func (l *CreateRateLimiter) clientAddress(r *http.Request) string {
+	return resolveClientAddress(r, l.trustedProxies)
+}
+
+// resolveClientAddress returns the identifier a per-client limit keys on: the
+// address of the caller as seen by the server. Behind a trusted proxy it is the
+// last entry of that proxy's X-Forwarded-For; otherwise it is the connection
+// peer address.
+func resolveClientAddress(r *http.Request, trustedProxies []netip.Prefix) string {
 	peer, peerOK := parsePeerHost(r.RemoteAddr)
 
-	if peerOK && l.fromTrustedProxy(peer) {
+	if peerOK && fromTrustedProxy(trustedProxies, peer) {
 		// Only a trusted proxy appends entries an outside client cannot forge,
 		// so its last entry is the most recent hop's view of the caller. If it
 		// sent nothing usable, fall back to the address we can see.
@@ -170,8 +217,8 @@ func (l *CreateRateLimiter) clientAddress(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-func (l *CreateRateLimiter) fromTrustedProxy(peer netip.Addr) bool {
-	for _, prefix := range l.trustedProxies {
+func fromTrustedProxy(trustedProxies []netip.Prefix, peer netip.Addr) bool {
+	for _, prefix := range trustedProxies {
 		if prefix.Contains(peer) {
 			return true
 		}

@@ -30,7 +30,8 @@ var _ api.StrictServerInterface = (*APIServer)(nil)
 type APIOption func(*apiHandlerOptions)
 
 type apiHandlerOptions struct {
-	createRateLimit *CreateRateLimiter
+	createRateLimit       *CreateRateLimiter
+	trustedProxyEntries []string
 }
 
 // WithCreateRateLimit limits how quickly one client address may create
@@ -38,6 +39,16 @@ type apiHandlerOptions struct {
 // unlimited.
 func WithCreateRateLimit(limiter *CreateRateLimiter) APIOption {
 	return func(opts *apiHandlerOptions) { opts.createRateLimit = limiter }
+}
+
+// WithTrustedProxies tells the handler which reverse proxies' X-Forwarded-For
+// header may be believed, in the same form as the server's -trusted-proxy
+// flag: comma-separated IPs or CIDRs, blanks ignored. It is what lets the
+// per-address quiz allowance follow real visitors behind a proxy instead of
+// collapsing on the proxy's own address. NewAPIHandler returns an error for an
+// entry that is neither a CIDR nor a bare address.
+func WithTrustedProxies(trustedProxyEntries []string) APIOption {
+	return func(opts *apiHandlerOptions) { opts.trustedProxyEntries = trustedProxyEntries }
 }
 
 // NewAPIHandler returns the JSON API, with routes under /api. Each request is
@@ -65,11 +76,21 @@ func NewAPIHandler(store *QuizStore, questions []quiz.Question, opts ...APIOptio
 		ErrorHandlerFunc: apiRequestError,
 	})
 
+	trusted, err := parseTrustedProxyEntries(handlerOptions.trustedProxyEntries)
+	if err != nil {
+		return nil, fmt.Errorf("parse trusted proxies: %w", err)
+	}
+
 	handler := validate(routes)
 	if handlerOptions.createRateLimit != nil {
 		// The limiter runs first so that a flood cannot reach the validator.
 		handler = handlerOptions.createRateLimit.Middleware(handler)
 	}
+
+	// Always on, so the store can hold each client address to its allowance of
+	// open quizzes no matter how the rate limiter is configured. It resolves
+	// the caller's address once per request and parks it in the context.
+	handler = withClientAddress(handler, trusted)
 
 	// Outermost, so every response carries these headers, including 429s and
 	// 503s written before any handler runs. Quiz state must never be cached
@@ -125,7 +146,10 @@ func apiQuizURL(id string) string {
 }
 
 func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizRequestObject) (api.CreateQuizResponseObject, error) {
-	session, err := s.store.NewSession(s.questions)
+	session, err := s.store.NewSession(s.questions, clientAddressFromContext(ctx))
+	if errors.Is(err, ErrTooManyQuizzesPerAddress) {
+		return api.CreateQuiz429JSONResponse{Message: "too many open quizzes; finish or restart one first"}, nil
+	}
 	if errors.Is(err, ErrTooManySessions) {
 		return api.CreateQuiz503JSONResponse{Message: "too many open quizzes, try again later"}, nil
 	}

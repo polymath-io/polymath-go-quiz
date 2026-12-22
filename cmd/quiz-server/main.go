@@ -29,6 +29,7 @@ func main() {
 	trustedProxies := flag.String("trusted-proxy", "", "comma-separated IPs or CIDRs of reverse proxies whose X-Forwarded-For header is honored; empty trusts none")
 	questionsPath := flag.String("questions", "", "path to a YAML questions file; empty uses the questions embedded in the binary")
 	maxSessions := flag.Int("max-sessions", web.DefaultMaxSessions, "how many open quizzes the store holds at once; zero or less uses the default")
+	maxQuizzesPerAddress := flag.Int("max-quizzes-per-address", web.DefaultMaxQuizzesPerAddress, "how many open quizzes one client address may hold at once; raise it where many visitors share an address. Zero or less removes the cap.")
 	maxConnections := flag.Int("max-connections", defaultMaxConnections, "cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap.")
 	flag.Parse()
 
@@ -41,7 +42,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := run(ctx, listenAddr, limiter, *questionsPath, *maxSessions, *maxConnections); err != nil {
+	if err := run(ctx, listenAddr, limiter, *questionsPath, *maxSessions, *maxQuizzesPerAddress, *trustedProxies, *maxConnections); err != nil {
 		slog.Error("server stopped", "err", err)
 		os.Exit(1)
 	}
@@ -50,9 +51,9 @@ func main() {
 // run serves the quiz on addr until ctx is cancelled, limiting quiz creation
 // per client address with limiter. Questions come from questionsPath when it
 // is set, and from the binary otherwise. The store holds at most maxSessions
-// open quizzes, and at most maxConnections are open at once (zero or less
-// removes the cap).
-func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter, questionsPath string, maxSessions int, maxConnections int) error {
+// open quizzes in total and at most maxQuizzesPerAddress open quizzes per
+// client address; a non-positive value removes either cap.
+func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter, questionsPath string, maxSessions int, maxQuizzesPerAddress int, trustedProxies string, maxConnections int) error {
 	var questions []quiz.Question
 
 	var err error
@@ -69,8 +70,17 @@ func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter, quest
 
 	var store web.QuizStore
 	store.MaxSessions = maxSessions
+	if maxQuizzesPerAddress <= 0 {
+		// A negative value is the store's "unlimited" setting; flag semantics
+		// say zero or less removes the cap.
+		store.MaxPerAddress = -1
+	} else {
+		store.MaxPerAddress = maxQuizzesPerAddress
+	}
 
-	handler, err := web.NewHandler(&store, questions, web.WithCreateRateLimit(limiter))
+	handler, err := web.NewHandler(&store, questions,
+		web.WithCreateRateLimit(limiter),
+		web.WithTrustedProxies(strings.Split(trustedProxies, ",")))
 	if err != nil {
 		return err
 	}
