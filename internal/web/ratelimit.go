@@ -204,7 +204,7 @@ func resolveClientAddress(r *http.Request, trustedProxies []netip.Prefix) string
 		// Only a trusted proxy appends entries an outside client cannot forge,
 		// so its last entry is the most recent hop's view of the caller. If it
 		// sent nothing usable, fall back to the address we can see.
-		if addr := lastXForwardedFor(r.Header.Get("X-Forwarded-For")); addr.IsValid() {
+		if addr := lastXForwardedFor(r.Header.Values("X-Forwarded-For")); addr.IsValid() {
 			return addr.String()
 		}
 	}
@@ -227,15 +227,44 @@ func fromTrustedProxy(trustedProxies []netip.Prefix, peer netip.Addr) bool {
 	return false
 }
 
-// lastXForwardedFor returns the rightmost usable address in a comma-separated
-// X-Forwarded-For list, or an invalid address when there is none.
-func lastXForwardedFor(header string) netip.Addr {
-	entries := strings.Split(header, ",")
+// lastXForwardedFor returns the address of the last entry of an X-Forwarded-
+// For list carried over one or more header lines, or an invalid address when
+// there is no usable entry. Lines are joined in order and trimmed of empties,
+// because a proxy may split one list across several lines; only the final
+// entry decides. Entries may be bare addresses or addresses with ports, such
+// as "203.0.113.7:443", from which the port is dropped.
+//
+// Older entries are deliberately not tried when the last one does not parse:
+// everything to its left was appended before this request reached the trusted
+// proxy and may have come straight from a client that forged them. A list
+// without a usable final entry falls back to the connection peer instead.
+func lastXForwardedFor(lines []string) netip.Addr {
+	var joined []string
 
-	for i := len(entries) - 1; i >= 0; i-- {
-		if addr, err := netip.ParseAddr(strings.TrimSpace(entries[i])); err == nil {
-			return addr
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line != "" {
+			joined = append(joined, line)
 		}
+	}
+	if len(joined) == 0 {
+		return netip.Addr{}
+	}
+
+	var last string
+	for _, entry := range strings.Split(strings.Join(joined, ","), ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			last = entry
+		}
+	}
+	if last == "" {
+		return netip.Addr{}
+	}
+
+	if addrPort, err := netip.ParseAddrPort(last); err == nil {
+		return addrPort.Addr()
+	}
+	if addr, err := netip.ParseAddr(last); err == nil {
+		return addr
 	}
 
 	return netip.Addr{}

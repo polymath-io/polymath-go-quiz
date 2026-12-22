@@ -98,7 +98,8 @@ func Test_CreateRateLimiter_ClientAddress(t *testing.T) {
 	tests := []struct {
 		name       string
 		remoteAddr string
-		xff        string
+		xff        string // set on a single header line
+		xffLines   []string // or added across several lines, in order
 		want       string
 	}{
 		{
@@ -129,6 +130,34 @@ func Test_CreateRateLimiter_ClientAddress(t *testing.T) {
 			xff:        "not-an-address",
 			want:       "203.0.113.10",
 		},
+		{
+			// The trusted proxy's view is the last entry; an older one it passed
+			// through may have been chosen by a client that forged the request.
+			name:       "unparseable last entry never falls back to older entries",
+			remoteAddr: "203.0.113.10:54321",
+			xff:        "192.0.2.77, 70.41.3.18, unknown",
+			want:       "203.0.113.10",
+		},
+		{
+			// Some proxies append a port along with the address; take the
+			// address and drop the port.
+			name:       "trusted proxy entries may carry ports",
+			remoteAddr: "203.0.113.10:54321",
+			xff:        "192.0.2.77:443, 70.41.3.18:8080",
+			want:       "70.41.3.18",
+		},
+		{
+			name:       "trusted proxy with bare IPv6 entry",
+			remoteAddr: "203.0.113.10:54321",
+			xff:        "192.0.2.77, 2001:db8::7",
+			want:       "2001:db8::7",
+		},
+		{
+			name:       "trusted proxy with bracketed IPv6 entry and port",
+			remoteAddr: "203.0.113.10:54321",
+			xff:        "192.0.2.77, [2001:db8::9]:443",
+			want:       "2001:db8::9",
+		},
 	}
 
 	for _, tt := range tests {
@@ -137,6 +166,66 @@ func Test_CreateRateLimiter_ClientAddress(t *testing.T) {
 			request.RemoteAddr = tt.remoteAddr
 			if tt.xff != "" {
 				request.Header.Set("X-Forwarded-For", tt.xff)
+			}
+			for _, line := range tt.xffLines {
+				request.Header.Add("X-Forwarded-For", line)
+			}
+
+			if got := trusted.clientAddress(request); got != tt.want {
+				t.Errorf("clientAddress() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// Test_CreateRateLimiter_ClientAddressJoinsHeaderLines checks that an XFF list
+// split across several header lines is treated as one list: a proxy that sends
+// the newer entries on a later line must not have them ignored, and only the
+// very last entry of the joined list identifies the caller.
+func Test_CreateRateLimiter_ClientAddressJoinsHeaderLines(t *testing.T) {
+	trusted, err := NewCreateRateLimiter(1, []string{"203.0.113.0/24"})
+	if err != nil {
+		t.Fatalf("NewCreateRateLimiter: %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		xffLines []string
+		want     string
+	}{
+		{
+			// Only the first line is read on its own, so an old behaviour that
+			// stops at "192.0.2.77" would miss the real caller.
+			name:     "entries split over two lines",
+			xffLines: []string{"192.0.2.77", "198.51.100.5:54321"},
+			want:     "198.51.100.5",
+		},
+		{
+			name:     "three lines, last entry wins",
+			xffLines: []string{"192.0.2.77, 192.0.2.78", "192.0.2.79", "198.51.100.6"},
+			want:     "198.51.100.6",
+		},
+		{
+			// An empty line contributes nothing; the last real entry still wins.
+			name:     "empty lines are skipped",
+			xffLines: []string{"", "198.51.100.6", ""},
+			want:     "198.51.100.6",
+		},
+		{
+			// Nothing parseable anywhere means the peer decides, not an older
+			// entry left of the garbage.
+			name:     "all lines unparseable falls back to peer",
+			xffLines: []string{"unknown", "also unknown"},
+			want:     "203.0.113.10",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/quizzes", nil)
+			request.RemoteAddr = "203.0.113.10:54321"
+			for _, line := range tt.xffLines {
+				request.Header.Add("X-Forwarded-For", line)
 			}
 
 			if got := trusted.clientAddress(request); got != tt.want {
