@@ -207,16 +207,41 @@ func resolveClientAddress(r *http.Request, trustedProxies []netip.Prefix) string
 		// so its last entry is the most recent hop's view of the caller. If it
 		// sent nothing usable, fall back to the address we can see.
 		if addr := lastXForwardedFor(r.Header.Values("X-Forwarded-For")); addr.IsValid() {
-			return addr.String()
+			return clientAddressGroup(addr)
 		}
 	}
 
 	if peerOK {
-		return peer.String()
+		return clientAddressGroup(peer)
 	}
 
 	// RemoteAddr did not parse; keep the raw value so the key stays unique.
 	return r.RemoteAddr
+}
+
+// clientAddressGroup collapses an address to the identity every per-client
+// limit keys on, so the rate limiter, the open-quiz allowance and the connection
+// cap agree on who a visitor is. IPv4 clients stay individual because one host
+// behind NAT may legitimately serve many unrelated visitors from the same
+// address. For IPv6 a /64 is the smallest subnet providers hand to a single
+// customer, so every address inside it counts as the same client instead of
+// letting one allocation be spread across hundreds of sources.
+// An IPv4-mapped address counts as the plain IPv4 client it carries, since the
+// mapping is only a representation and not a different network.
+func clientAddressGroup(addr netip.Addr) string {
+	if addr.Is4In6() {
+		addr = addr.Unmap()
+	}
+
+	switch {
+	case addr.Is4():
+		return addr.String()
+	case addr.Is6():
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	default:
+		// Unreachable for a valid address; keep the raw form rather than panic.
+		return addr.String()
+	}
 }
 
 func fromTrustedProxy(trustedProxies []netip.Prefix, peer netip.Addr) bool {

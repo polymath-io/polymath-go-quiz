@@ -164,12 +164,13 @@ func (l *limitedListener) Close() error {
 func (l *limitedListener) Addr() net.Addr { return l.inner.Addr() }
 
 // addressKey identifies a connection's source for per-address accounting: the
-// peer address without its port, so one client using many ports is still one
-// address. An unparseable RemoteAddr falls back to the raw value, which keeps
-// every key distinct rather than merging unknown sources into one slot.
+// client identity from clientAddressGroup, so one visitor using many ports — or
+// many addresses inside one IPv6 /64 — is still counted once. An unparseable
+// RemoteAddr falls back to the raw value, which keeps every key distinct rather
+// than merging unknown sources into one slot.
 func addressKey(remoteAddr string) string {
 	if addr, ok := parsePeerHost(remoteAddr); ok {
-		return addr.String()
+		return clientAddressGroup(addr)
 	}
 
 	return remoteAddr

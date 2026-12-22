@@ -376,3 +376,140 @@ func TestLimitConnectionsPerAddressCloseUnblocksWaitingAccept(t *testing.T) {
 		t.Fatal("Accept did not return after the listener closed")
 	}
 }
+
+// fakeConn is a no-op connection with a test-chosen peer address, so per-address
+// accounting can be driven without needing real IPv6 interfaces on the machine.
+type fakeConn struct {
+	remote  string // what RemoteAddr().String() returns
+	closedP *bool  // set true when the limiter closes this connection
+}
+
+func (c fakeConn) Read([]byte) (int, error)         { return 0, io.EOF }
+func (c fakeConn) Write([]byte) (int, error)        { return 0, io.ErrClosedPipe }
+func (c fakeConn) LocalAddr() net.Addr              { return c.peer() }
+func (c fakeConn) RemoteAddr() net.Addr             { return c.peer() }
+func (c fakeConn) SetDeadline(time.Time) error      { return nil }
+func (c fakeConn) SetReadDeadline(time.Time) error  { return nil }
+func (c fakeConn) SetWriteDeadline(time.Time) error { return nil }
+
+func (c fakeConn) peer() net.Addr { return fakePeerAddr{str: c.remote} }
+
+func (c fakeConn) Close() error {
+	if c.closedP != nil {
+		*c.closedP = true
+	}
+	return nil
+}
+
+type fakePeerAddr struct{ str string }
+
+func (a fakePeerAddr) Network() string { return "tcp" }
+func (a fakePeerAddr) String() string  { return a.str }
+
+// fakeAcceptListener hands Accept the connections a test queued, one per call.
+type fakeAcceptListener struct {
+	conns chan net.Conn
+}
+
+func (l *fakeAcceptListener) Accept() (net.Conn, error) {
+	conn := <-l.conns
+	return conn, nil
+}
+func (l *fakeAcceptListener) Close() error   { close(l.conns); return nil }
+func (l *fakeAcceptListener) Addr() net.Addr { return fakePeerAddr{str: "fake"} }
+
+// TestLimitConnectionsPerAddressGroupsIPv6WithinSamePrefix pins that the
+// connection cap keys IPv6 clients on their /64, like the other per-address
+// limits: one visitor cannot spread a whole allocation across source addresses
+// to multiply its allowance. IPv4-mapped peers collapse onto the IPv4 client
+// they carry.
+func TestLimitConnectionsPerAddressGroupsIPv6WithinSamePrefix(t *testing.T) {
+	queue := make(chan net.Conn, 8)
+	limited := newLimitedListener(&fakeAcceptListener{conns: queue}, 100, 2, nil)
+
+	push := func(remote string, closedFlag *bool) {
+		queue <- fakeConn{remote: remote, closedP: closedFlag}
+	}
+
+	holdOpen := func(conn net.Conn) {
+		t.Cleanup(func() { conn.Close() })
+	}
+
+	firstClosed := new(bool)
+	push("[2001:db8::1]:5000", firstClosed)
+	if got := nextAccepted(t, limited).RemoteAddr().String(); got != "[2001:db8::1]:5000" {
+		t.Fatalf("first accept peer = %q, want the first queued peer", got)
+	}
+
+	// Same /64 through a different address and port: still within an allowance of two.
+	secondClosed := new(bool)
+	push("[2001:db8::77]:5001", secondClosed)
+	if got := nextAccepted(t, limited).RemoteAddr().String(); got != "[2001:db8::77]:5001" {
+		t.Fatalf("second accept peer = %q, want the same-/64 peer", got)
+	}
+
+	// A third connection from that /64 is over the allowance: the limiter closes
+	// it and keeps accepting, so the next queued peer answers instead.
+	thirdClosed := new(bool)
+	push("[2001:db8::99]:5002", thirdClosed)
+	fourthClosed := new(bool)
+	push("2001:db8:1::1", fourthClosed)
+	conn := nextAccepted(t, limited)
+	holdOpen(conn)
+	if got := conn.RemoteAddr().String(); got != "2001:db8:1::1" {
+		t.Fatalf("third accept peer = %q, want the different-/64 peer (the over-cap one should be dropped)", got)
+	}
+	if !*thirdClosed {
+		t.Error("the over-cap connection from the same /64 was not closed")
+	}
+
+	// IPv4-mapped collapses onto plain IPv4: with a cap of one per address, the
+	// mapped form takes the slot; its IPv4 twin is over the allowance and must
+	// be skipped. A peer from an unrelated address queued after it proves the
+	// twin was dropped rather than delivered, because Accept keeps looping past
+	// the drop and hands back the next eligible connection.
+	mappedQueue := make(chan net.Conn, 4)
+	mappedLimited := newLimitedListener(&fakeAcceptListener{conns: mappedQueue}, 100, 1, nil)
+	twinClosed := new(bool)
+	mappedQueue <- fakeConn{remote: "[::ffff:192.0.2.5]:6000"}
+	mappedQueue <- fakeConn{remote: "192.0.2.5:6001", closedP: twinClosed}
+	mappedQueue <- fakeConn{remote: "198.51.100.7:6002"}
+
+	if got := nextAccepted(t, mappedLimited).RemoteAddr().String(); got != "[::ffff:192.0.2.5]:6000" {
+		t.Fatalf("mapped accept peer = %q, want the mapped form", got)
+	}
+	if got := nextAccepted(t, mappedLimited).RemoteAddr().String(); got != "198.51.100.7:6002" {
+		t.Fatalf("second mapped accept peer = %q, want the unrelated peer (the twin should be dropped)", got)
+	}
+	if !*twinClosed {
+		t.Error("the IPv4 twin of ::ffff:192.0.2.5 was not closed")
+	}
+}
+
+// nextAccepted accepts one connection from limited without closing it, so the
+// per-address accounting still holds when the test inspects it afterwards; the
+// caller closes connections through t.Cleanup.
+func nextAccepted(t *testing.T, limited net.Listener) net.Conn {
+	t.Helper()
+
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	accepted := make(chan result, 1)
+	go func() {
+		conn, err := limited.Accept()
+		accepted <- result{conn: conn, err: err}
+	}()
+
+	select {
+	case res := <-accepted:
+		if res.err != nil {
+			t.Fatalf("Accept: %v", res.err)
+		}
+		return res.conn
+	case <-time.After(2 * time.Second):
+		t.Fatal("Accept did not return in time")
+		return nil
+	}
+}

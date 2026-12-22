@@ -191,16 +191,18 @@ func Test_CreateRateLimiter_ClientAddress(t *testing.T) {
 			want:       "70.41.3.18",
 		},
 		{
+			// IPv6 clients are identified by their /64, so the key is the
+			// allocation the address sits in rather than the single address.
 			name:       "trusted proxy with bare IPv6 entry",
 			remoteAddr: "203.0.113.10:54321",
 			xff:        "192.0.2.77, 2001:db8::7",
-			want:       "2001:db8::7",
+			want:       "2001:db8::/64",
 		},
 		{
 			name:       "trusted proxy with bracketed IPv6 entry and port",
 			remoteAddr: "203.0.113.10:54321",
 			xff:        "192.0.2.77, [2001:db8::9]:443",
-			want:       "2001:db8::9",
+			want:       "2001:db8::/64",
 		},
 	}
 
@@ -356,4 +358,69 @@ func mustRateLimiter(rate float64) *CreateRateLimiter {
 func ipString(i int) string {
 	// Produces unique addresses across the full 192.0.x.y range.
 	return fmt.Sprintf("192.0.%d.%d", i/256, i%256)
+}
+
+// Test_CreateRateLimiter_GroupsIPv6WithinSamePrefix pins that IPv6 clients are
+// identified by their /64, not by each individual address: providers hand a
+// whole /64 to one customer, so counting every address separately would let a
+// single visitor rotate through hundreds of source addresses inside their
+// allocation and dodge the limit. IPv4 stays per-address, and an IPv4-mapped
+// IPv6 address counts as the IPv4 client it carries.
+func Test_CreateRateLimiter_GroupsIPv6WithinSamePrefix(t *testing.T) {
+	now := time.Now()
+	limiter := mustRateLimiter(1) // capacity one: a burst of a single request per client
+	limiter.clock = fixedClock(&now)
+
+	serveCreate := func(remoteAddr string) int {
+		t.Helper()
+
+		request := httptest.NewRequest(http.MethodPost, "/api/quizzes", nil)
+		request.RemoteAddr = remoteAddr
+		recorder := httptest.NewRecorder()
+		limiter.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})).ServeHTTP(recorder, request)
+
+		return recorder.Code
+	}
+
+	if got := serveCreate("[2001:db8::1]:54321"); got != http.StatusNoContent {
+		t.Fatalf("first creation from 2001:db8::1: status = %d, want 204", got)
+	}
+
+	// Same /64 through a different address: same bucket, no tokens left.
+	if got := serveCreate("[2001:db8::77]:54322"); got != http.StatusTooManyRequests {
+		t.Fatalf("creation from another address in the same /64: status = %d, want 429", got)
+	}
+
+	// A different /64 is a different client with its own fresh bucket.
+	if got := serveCreate("[2001:db8:1::1]:54323"); got != http.StatusNoContent {
+		t.Fatalf("creation from another /64: status = %d, want 204", got)
+	}
+
+	// An IPv4-mapped IPv6 address is the IPv4 client it carries.
+	if got := serveCreate("[::ffff:192.0.2.9]:54324"); got != http.StatusNoContent {
+		t.Fatalf("creation from ::ffff:192.0.2.9: status = %d, want 204", got)
+	}
+	if got := serveCreate("192.0.2.9:54325"); got != http.StatusTooManyRequests {
+		t.Fatalf("creation from the plain IPv4 form of ::ffff:192.0.2.9: status = %d, want 429", got)
+	}
+
+	wantKeys := map[string]bool{
+		"2001:db8::/64":   true,
+		"2001:db8:1::/64": true,
+		"192.0.2.9":       true,
+	}
+	if len(limiter.buckets) != len(wantKeys) {
+		keys := make([]string, 0, len(limiter.buckets))
+		for key := range limiter.buckets {
+			keys = append(keys, key)
+		}
+		t.Fatalf("limiter tracks %d buckets (%v), want %d", len(limiter.buckets), keys, len(wantKeys))
+	}
+	for key := range wantKeys {
+		if limiter.buckets[key] == nil {
+			t.Errorf("limiter has no bucket for %q", key)
+		}
+	}
 }
