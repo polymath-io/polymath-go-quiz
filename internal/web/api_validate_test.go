@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -306,4 +308,79 @@ func rawRoundTrip(t *testing.T, addr, request string) *http.Response {
 	}
 	response.Body = io.NopCloser(bytes.NewReader(body))
 	return response
+}
+
+// Test_APIValidationErrorLogRedactsClientAddressOnTimeout checks that a body
+// read which times out is logged without the address of the client it timed
+// out on. The underlying error carries both ends of the connection
+// ("read tcp 127.0.0.1:port->127.0.0.1:port: i/o timeout"), so the log line
+// must not keep them.
+func Test_APIValidationErrorLogRedactsClientAddressOnTimeout(t *testing.T) {
+	var logs bytes.Buffer
+
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	store := &QuizStore{}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	server := &http.Server{
+		Handler:       newTestAPIHandler(t, store, apiTestQuestions),
+		ReadTimeout:   150 * time.Millisecond,
+		ErrorLog:      log.New(io.Discard, "", 0),
+	}
+	go server.Serve(listener)
+	t.Cleanup(func() {
+		server.Close()
+		listener.Close()
+	})
+
+	// A real quiz to answer, created over ordinary HTTP first.
+	response, err := (&http.Client{Timeout: 2 * time.Second}).Post(
+		"http://"+listener.Addr().String()+"/api/quizzes", "", nil)
+	if err != nil {
+		t.Fatalf("create quiz: %v", err)
+	}
+	var state api.QuizState
+	err = json.NewDecoder(response.Body).Decode(&state)
+	response.Body.Close()
+	if err != nil {
+		t.Fatalf("decode created quiz: %v", err)
+	}
+	id := state.Id
+
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	fmt.Fprintf(conn, "POST /api/quizzes/%s/answers HTTP/1.1\r\nHost: test\r\n"+
+		"Content-Type: application/json\r\nContent-Length: 50\r\n\r\npart", id)
+
+	// Wait for the timeout to be processed and logged.
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(logs.String(), `reason="invalid request body"`) {
+		if time.Now().After(deadline) {
+			t.Fatalf("validation failure was never logged; log:\n%s", logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	logged := logs.String()
+	if strings.Contains(logged, "127.0.0.1:") {
+		t.Errorf("client address still in the log:\n%s", logged)
+	}
+	if !strings.Contains(logged, "[redacted]") {
+		t.Errorf("timed out body error was not redacted:\n%s", logged)
+	}
+	// Redaction must not touch the useful fields: slog prints this value
+	// unquoted, since it holds no characters that would need quoting.
+	if !strings.Contains(logged, "route=/quizzes/{quizId}/answers") {
+		t.Errorf("validation route missing from the log:\n%s", logged)
+	}
 }

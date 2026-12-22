@@ -221,11 +221,17 @@ func classifyValidationError(err error) (int, string) {
 // ID stays out of the log. A parameter error's detail is not logged either,
 // because it can quote the value, and a malformed ID may be close to a real
 // one, such as an uppercased copy.
+//
+// The error text itself carries addresses: a body read that times out fails
+// with "read tcp 127.0.0.1:port->127.0.0.1:port: i/o timeout", which names the
+// client whose connection stalled. It goes through redactAddresses first, so
+// those endpoints are replaced while everything else about the error survives.
 func logValidationError(method, routePath, message string, err error) {
 	var requestErr *openapi3filter.RequestError
 	if errors.As(err, &requestErr) && requestErr.Parameter != nil {
 		slog.Info("api: request rejected", "method", method, "route", routePath, "reason", message)
 		return
 	}
-	slog.Info("api: request rejected", "method", method, "route", routePath, "reason", message, "err", err)
+	slog.Info("api: request rejected", "method", method, "route", routePath, "reason", message,
+		"err", redactAddresses(err.Error()))
 }
