@@ -116,14 +116,16 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 // apiRequestError handles a request the generated code could not bind, such
 // as a malformed path parameter or JSON body.
 func apiRequestError(w http.ResponseWriter, r *http.Request, err error) {
-	slog.Info("api: bad request", "route", r.Pattern, "err", err)
+	// The error may carry connection details with both ends' addresses, so log
+	// it redacted the same way every other client-address-bearing message is.
+	slog.Info("api: bad request", "route", r.Pattern, "err", redactAddresses(err.Error()))
 	writeAPIError(w, http.StatusBadRequest, "invalid request")
 }
 
 // apiInternalError handles an error returned by an APIServer method or while
 // writing its response.
 func apiInternalError(w http.ResponseWriter, r *http.Request, err error) {
-	slog.Error("api: internal error", "route", r.Pattern, "err", err)
+	slog.Error("api: internal error", "route", r.Pattern, "err", redactAddresses(err.Error()))
 	writeAPIError(w, http.StatusInternalServerError, "internal server error")
 }
 
@@ -137,7 +139,9 @@ func writeAPIError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
-		slog.Warn("api: could not write error response", "err", err)
+		// A failed write usually means the client went away mid-response; keep the
+		// reason but drop the addresses of either end from the log.
+		slog.Warn("api: could not write error response", "err", redactAddresses(err.Error()))
 	}
 }
 
