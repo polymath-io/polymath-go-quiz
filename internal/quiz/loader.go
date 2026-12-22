@@ -69,7 +69,12 @@ func parseQuestions(data []byte, source string) ([]Question, error) {
 	}
 
 	// A second document or trailing content means the file was edited halfway.
-	if err := decoder.Decode(&questionsFile{}); !errors.Is(err, io.EOF) {
+	// Decode returns nil when it reads another valid document, so check for that
+	// case explicitly: wrapping a nil error would render as "%!w(<nil>)" and say
+	// nothing about what is actually wrong with the file.
+	if err := decoder.Decode(&questionsFile{}); err == nil {
+		return nil, fmt.Errorf("parse %s: more than one document; keep exactly one questions list", source)
+	} else if !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse %s: unexpected trailing content: %w", source, err)
 	}
 

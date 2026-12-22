@@ -120,9 +120,11 @@ func Test_LoadQuestionsFile_Errors(t *testing.T) {
 			wantMessage: "has no prompt",
 		},
 		{
+			// A second, valid document used to wrap a nil error and render as
+			// "%!w(<nil>)"; the message must name the real problem instead.
 			name:        "two documents",
 			content:     "questions:\n  - prompt: \"a?\"\n    answer: \"y\"\n    options: [\"y\", \"n\"]\n---\nquestions: []\n",
-			wantMessage: "trailing content",
+			wantMessage: "more than one document",
 		},
 	}
 
@@ -136,6 +138,9 @@ func Test_LoadQuestionsFile_Errors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tt.wantMessage) {
 				t.Errorf("err = %q, want it to contain %q", err.Error(), tt.wantMessage)
+			}
+			if strings.Contains(err.Error(), "%!") {
+				t.Errorf("err = %q contains a malformed format verb; the message is unreadable", err.Error())
 			}
 		})
 	}
