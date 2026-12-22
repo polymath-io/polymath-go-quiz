@@ -73,19 +73,63 @@ func Test_CreateRateLimiter_EvictsIdleClients(t *testing.T) {
 	}
 	limiter.clock = fixedClock(&now)
 
-	// Fill the tracker just short of the cap, then let everything go stale.
-	for i := range maxTrackedClients - 1 {
+	// Fill the tracker to the cap, then let everything go stale.
+	for i := range maxTrackedClients {
 		limiter.Allow(ipString(i))
 	}
 	now = now.Add(evictionIdle + time.Minute)
 
 	// One more address crosses the cap and triggers a sweep; every tracked
-	// client has been idle longer than evictionIdle, so they are all dropped.
+	// client has been idle longer than evictionIdle, so they are all dropped
+	// and only the newcomer remains.
 	if !limiter.Allow("198.51.100.7") {
 		t.Fatal("a fresh address should be allowed after eviction")
 	}
+	if got := len(limiter.buckets); got != 1 {
+		t.Fatalf("tracked %d clients after the sweep, want exactly 1", got)
+	}
+	if limiter.buckets[ipString(0)] != nil {
+		t.Fatal("an idle client survived a full-cap sweep")
+	}
+}
+
+// Test_CreateRateLimiter_CapsTrackedClientsWhenAllActive pins the other half of
+// the cap: even when every tracked address has been touched recently, so no
+// idle-client sweep can free anything, inserting one more address must still
+// fit — by dropping the least recently used. Without it an attacker rotating
+// source addresses faster than the eviction window grows the limiter forever.
+func Test_CreateRateLimiter_CapsTrackedClientsWhenAllActive(t *testing.T) {
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+
+	limiter, err := NewCreateRateLimiter(1, nil)
+	if err != nil {
+		t.Fatalf("NewCreateRateLimiter: %v", err)
+	}
+	limiter.clock = fixedClock(&now)
+
+	// Fill to the cap with a stagger of one millisecond per touch, so every
+	// bucket has a distinct last-use time and the oldest is unambiguous. The
+	// whole fill stays inside the eviction window, keeping all clients active.
+	for i := range maxTrackedClients {
+		limiter.Allow(ipString(i))
+		now = now.Add(time.Millisecond)
+	}
+
+	// One address too many: the sweep finds nobody idle and must fall back to
+	// evicting the least recently used client instead of growing past the cap.
+	if !limiter.Allow("198.51.100.9") {
+		t.Fatal("a fresh address should be allowed after LRU eviction")
+	}
+
 	if got := len(limiter.buckets); got > maxTrackedClients {
 		t.Fatalf("tracked %d clients, want at most %d", got, maxTrackedClients)
+	}
+	if limiter.buckets[ipString(0)] != nil {
+		t.Fatal("the least recently used client survived the cap enforcement")
+	}
+	if limiter.buckets["198.51.100.9"] == nil {
+		t.Fatal("the newcomer should still be tracked")
 	}
 }
 

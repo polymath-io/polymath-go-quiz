@@ -38,8 +38,10 @@ func clientAddressFromContext(ctx context.Context) string {
 }
 
 // maxTrackedClients caps how many client addresses the limiter remembers at
-// once. Past the cap it drops addresses idle for more than a few minutes, so
-// an attacker rotating source addresses cannot grow the limiter without bound.
+// once. Once full, every new address evicts somebody else — first whoever has
+// been idle longest past evictionIdle, and failing that the least recently
+// used — so an attacker rotating source addresses cannot grow the limiter
+// without bound either by going quiet or by crowding out everybody else.
 const maxTrackedClients = 1024
 
 // evictionIdle is how long a tracked address may sit untouched before a full
@@ -165,7 +167,7 @@ func (l *CreateRateLimiter) Allow(key string) bool {
 	now := l.clock()
 	bucket, ok := l.buckets[key]
 	if !ok {
-		l.evictStaleLocked(now)
+		l.evictToMakeRoomLocked(now)
 		bucket = &tokenBucket{tokens: l.capacity(), last: now}
 		if l.buckets == nil {
 			l.buckets = make(map[string]*tokenBucket)
@@ -290,12 +292,16 @@ func parsePeerHost(remoteAddr string) (netip.Addr, bool) {
 	return addr, true
 }
 
-func (l *CreateRateLimiter) evictStaleLocked(now time.Time) {
-	if len(l.buckets) < maxTrackedClients {
-		return
-	}
-
+// evictToMakeRoomLocked makes room for one more tracked address without ever
+// letting the map reach maxTrackedClients entries (the caller inserts right
+// after this runs). Addresses idle longer than evictionIdle go first; if that
+// still leaves the map full — everybody was touched recently — the least
+// recently used addresses are dropped until there is room. Losing an active
+// address only costs it its accumulated refill on the next request, which a
+// fresh bucket restores immediately.
+func (l *CreateRateLimiter) evictToMakeRoomLocked(now time.Time) {
 	removed := 0
+
 	for key, bucket := range l.buckets {
 		if now.Sub(bucket.last) > evictionIdle {
 			delete(l.buckets, key)
@@ -303,7 +309,30 @@ func (l *CreateRateLimiter) evictStaleLocked(now time.Time) {
 		}
 	}
 
-	slog.Debug("quiz rate limiter evicted idle clients", "evicted", removed, "tracked", len(l.buckets))
+	// Still full with nobody idle: drop the client touched longest ago until
+	// one slot is free. Scanning for the minimum is fine at this scale and only
+	// runs while a new address keeps arriving at a full tracker.
+	for len(l.buckets) >= maxTrackedClients {
+		oldest := ""
+		oldestUse := time.Time{}
+		found := false
+
+		for key, bucket := range l.buckets {
+			if !found || bucket.last.Before(oldestUse) {
+				oldest, oldestUse, found = key, bucket.last, true
+			}
+		}
+		if !found {
+			break // unreachable: the loop only runs with at least one entry
+		}
+
+		delete(l.buckets, oldest)
+		removed++
+	}
+
+	if removed > 0 {
+		slog.Debug("quiz rate limiter evicted clients", "evicted", removed, "tracked", len(l.buckets))
+	}
 }
 
 type tokenBucket struct {
