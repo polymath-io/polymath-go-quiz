@@ -101,7 +101,10 @@ func (s *stats) recordCycle() {
 }
 
 // report folds the collected stats into a summary. Any error makes the run
-// failed so callers can exit non-zero.
+// failed so callers can exit non-zero; so does completing no requests at all:
+// a run that never reached the server — wrong address, hung process, or
+// everything cancelled before a response landed — measured nothing, and a PASS
+// there would hide exactly the failure worth seeing.
 func (s *stats) report(users int) loadReport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -119,7 +122,7 @@ func (s *stats) report(users int) loadReport {
 		LatencyP95:   percentile(latencies, 0.95),
 		LatencyP99:   percentile(latencies, 0.99),
 		MaxLatency:   lastOrZero(latencies),
-		Failed:       s.errorCount > 0,
+		Failed:       s.errorCount > 0 || len(latencies) == 0,
 	}
 }
 
@@ -171,6 +174,10 @@ func printReport(w io.Writer, users int, duration time.Duration, report loadRepo
 		fmt.Fprintf(w, "  sample: %s\n", sample)
 	}
 
+	if report.Requests == 0 {
+		fmt.Fprintln(w, "note: no request completed; the run measured nothing")
+	}
+
 	fmt.Fprintf(w, "latency p50/p95/p99/max: %s / %s / %s / %s\n",
 		report.LatencyP50, report.LatencyP95, report.LatencyP99, report.MaxLatency)
 
@@ -189,6 +196,26 @@ type apiClient struct {
 	baseURL string
 	client  *http.Client
 	stats   *stats
+}
+
+// newAPIClient builds the one client every worker shares. Its idle pool is at
+// least as large as the user count: each worker holds a connection while it
+// works and gives it back between requests, so a long run reuses a handful of
+// sockets instead of handshaking anew on nearly every request. The default
+// transport's per-host idle limit is far below what a large run needs, and
+// connections that exceed it are closed rather than kept for reuse.
+func newAPIClient(baseURL string, users int, shared *stats) *apiClient {
+	transport := &http.Transport{
+		MaxIdleConns:        users,
+		MaxIdleConnsPerHost: users,
+		ForceAttemptHTTP2:   true,
+	}
+
+	return &apiClient{
+		baseURL: strings.TrimSuffix(baseURL, "/"),
+		client:  &http.Client{Timeout: requestTimeout, Transport: transport},
+		stats:   shared,
+	}
 }
 
 // call performs one request, decodes the quiz state it returns, and checks the
@@ -393,11 +420,7 @@ func runLoad(ctx context.Context, cfg loadConfig) (loadReport, error) {
 	}
 
 	shared := &stats{}
-	client := &apiClient{
-		baseURL: strings.TrimSuffix(cfg.BaseURL, "/"),
-		client:  &http.Client{Timeout: requestTimeout},
-		stats:   shared,
-	}
+	client := newAPIClient(cfg.BaseURL, cfg.Users, shared)
 
 	var wg sync.WaitGroup
 	for range cfg.Users {

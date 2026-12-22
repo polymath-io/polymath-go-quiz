@@ -119,13 +119,13 @@ go test -fuzz=FuzzSubmitAnswerBody -fuzztime=1m ./internal/web/
 
 ### Load test
 
-The load test is too slow for CI. Start a server first, then run it against that server, ideally a fresh one: the test uses all store slots, so a leftover quiz would cause 503s (or set headroom with `-max-sessions`). All its traffic comes from one source address, so the per-address limits apply to it too: raise or remove them with `-create-rate-limit` and `-max-quizzes-per-address` when every simulated user shares your machine's IP.
+The load test is too slow for CI. Start a server first, then run it against that server, ideally a fresh one: the test uses all store slots, so a leftover quiz would cause 503s (or set headroom with `-max-sessions`). All its traffic comes from one source address, so the per-address limits apply to it too: raise or remove them with `-create-rate-limit`, `-max-quizzes-per-address`, and `-max-connections-per-address` (each accepts zero or less to disable) when every simulated user shares your machine's IP.
 
 ```bash
 go run ./cmd/quiz-load -url http://localhost:8083 -users 1000 -duration 2m
 ```
 
-`-url` is the server root, `-users` the number of concurrent users (default 1000), and `-duration` how long the test runs (default 2m). The tool reports status counts, errors, and p50/p95/p99 latency, and fails on any 5xx, transport error, or wrong state.
+`-url` is the server root, `-users` the number of concurrent users (default 1000), and `-duration` how long the test runs (default 2m). The tool reports status counts, errors, and p50/p95/p99 latency, and fails on any 5xx, transport error, wrong state, or a run in which no request completed at all (a measured-zero pass would hide a wrong URL or a hung server).
 
 ### Regenerate the API code
 

@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"net"
+	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,5 +101,129 @@ func Test_Percentile(t *testing.T) {
 
 	if got := percentile(nil, 0.99); got != 0 {
 		t.Errorf("percentile of empty slice = %s, want 0", got)
+	}
+}
+
+// countingListener records how many TCP connections were accepted, so a test
+// can tell connection reuse from one-shot handshakes.
+type countingListener struct {
+	inner net.Listener
+	count *atomic.Int64
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	conn, err := l.inner.Accept()
+	if err == nil {
+		l.count.Add(1)
+	}
+	return conn, err
+}
+
+func (l *countingListener) Close() error   { return l.inner.Close() }
+func (l *countingListener) Addr() net.Addr { return l.inner.Addr() }
+
+// Test_RunLoadFailsWhenNothingCompleted pins that a run measuring nothing is a
+// failure, not a pass: if the server never answers — wrong address, hung
+// process, everything cancelled before a response lands — the report has zero
+// requests and zero recorded errors, and exiting 0 would hide it.
+func Test_RunLoadFailsWhenNothingCompleted(t *testing.T) {
+	// Every request hangs until released, far past the test's short duration,
+	// so no call can complete; the workers give up when the context is
+	// cancelled and cleanup releases the handlers before shutting down.
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+	}))
+	t.Cleanup(func() {
+		close(release)
+		server.Close()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	report, err := runLoad(ctx, loadConfig{BaseURL: server.URL, Users: 2, Duration: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("runLoad: %v", err)
+	}
+	if report.Requests != 0 || report.ErrorCount != 0 {
+		t.Fatalf("expected a run with nothing completed to record no requests and no errors, got %d requests / %d errors", report.Requests, report.ErrorCount)
+	}
+	if !report.Failed {
+		t.Fatal("a run with zero completed requests should fail")
+	}
+}
+
+// Test_RunLoadReusesConnections checks that many users talking to one host do
+// not open a connection per request. The load tool's transport must keep an
+// idle pool at least as large as the user count, so each worker's connection
+// survives between its requests instead of being discarded and re-handshaked.
+func Test_RunLoadReusesConnections(t *testing.T) {
+	questions := []quiz.Question{
+		quiz.NewQuestion("first color?", "red", []string{"blue", "white", "red"}),
+		quiz.NewQuestion("second color?", "blue", []string{"blue", "white", "red"}),
+	}
+
+	var store web.QuizStore
+	store.MaxPerAddress = -1 // unlimited open quizzes per address; this test measures connection reuse, not the app caps
+	handler, err := web.NewHandler(&store, questions)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var accepted atomic.Int64
+	server := &http.Server{Handler: handler}
+	go server.Serve(&countingListener{inner: ln, count: &accepted})
+	t.Cleanup(func() {
+		server.Close()
+		ln.Close()
+	})
+
+	const users = 64
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+
+	report, err := runLoad(ctx, loadConfig{BaseURL: "http://" + ln.Addr().String(), Users: users, Duration: 1500 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("runLoad: %v", err)
+	}
+	if report.Failed {
+		t.Fatalf("run failed: %d errors, samples: %v", report.ErrorCount, report.ErrorSamples)
+	}
+	if report.Requests < users {
+		t.Fatalf("only %d requests recorded across %d users", report.Requests, users)
+	}
+
+	got := int(accepted.Load())
+	if got > 2*users+32 {
+		t.Fatalf("%d TCP connections accepted for %d requests — connections are not being reused (want at most ~%d)", got, report.Requests, 2*users+32)
+	}
+}
+
+// Test_NewAPIClientSizesIdlePoolForUsers pins the transport configuration
+// behind connection reuse: a pool big enough that every user's connection can
+// stay idle between their requests. Without it, runs above the default limit
+// churn sockets on nearly every request.
+func Test_NewAPIClientSizesIdlePoolForUsers(t *testing.T) {
+	const users = 512
+
+	client := newAPIClient("http://example.test/", users, &stats{})
+
+	transport, ok := client.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("client transport is not an explicit *http.Transport")
+	}
+	if transport.MaxIdleConnsPerHost < users {
+		t.Errorf("MaxIdleConnsPerHost = %d, want at least %d", transport.MaxIdleConnsPerHost, users)
+	}
+	if transport.MaxIdleConns < users {
+		t.Errorf("MaxIdleConns = %d, want at least %d", transport.MaxIdleConns, users)
+	}
+	if client.baseURL != "http://example.test" {
+		t.Errorf("baseURL = %q, want the trailing slash stripped", client.baseURL)
 	}
 }
