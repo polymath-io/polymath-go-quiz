@@ -54,7 +54,7 @@ Added beyond the original plan:
 - Questions file: YAML, because it is easy to edit by hand and allows comments. The default file is embedded, so a plain `go run` still works; a `-questions` flag loads another file. The existing `ValidateQuestions` checks it at startup.
 - Load test: a separate Go tool, `cmd/quiz-load`, that hits a server URL. It is too slow for CI, so a short smoke run of the tool is a normal test.
 - Load test sessions: each user starts one quiz and then repeats answer-all and restart. The store holds at most 1000 quizzes, so a new quiz per cycle would hit the cap and measure only the 503.
-- DoS hardening: `-max-connections` caps simultaneously open connections (default 4096) so a flood cannot exhaust file descriptors, and server logs never keep client addresses: connection errors go through an `ErrorLog` that masks them, and the address carried by a timed-out body read is redacted before it can reach a log line. A general per-client request rate limit is left to a reverse proxy in production (for example nginx `limit_req`), because the app already bounds what one client can do: quiz creation is rate limited per address, each address may only hold a limited number of open quizzes at once (`-max-quizzes-per-address`, default 10), so even at the highest allowed creation rate one address cannot fill the store and lock out everyone else, the store rejects excess sessions, and open connections are capped.
+- DoS hardening: `-max-connections` caps simultaneously open connections (default 4096) so a flood cannot exhaust file descriptors, and server logs never keep client addresses: connection errors go through an `ErrorLog` that masks them, and the address carried by a timed-out body read is redacted before it can reach a log line. A general per-client request rate limit is left to a reverse proxy in production (for example nginx `limit_req`), because the app already bounds what one client can do: quiz creation is rate limited per address, each address may only hold a limited number of open quizzes at once (`-max-quizzes-per-address`, default 10), so even at the highest allowed creation rate one address cannot fill the store and lock out everyone else, the store rejects excess sessions, and open connections are capped — globally, and per client address too (`-max-connections-per-address`, default 128), so one visitor cannot hold a large share of the connection pool with many source ports. Connections from a configured `-trusted-proxy` are exempt from that last cap: behind a proxy each connection stands in for many visitors, so they compete only for the global cap.
 
 #### Tasks
 
@@ -100,6 +100,7 @@ The server listens on `:8083`; open <http://localhost:8083/> in a browser. Usefu
 | `-max-sessions` | 1000 | How many open quizzes the store holds at once |
 | `-max-quizzes-per-address` | 10 | How many open quizzes one client address may hold at once; raise it where many visitors share an address (NAT, a family behind one router). Zero or less removes the cap |
 | `-max-connections` | 4096 | Cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap |
+| `-max-connections-per-address` | 128 | Cap on connections one client address may hold open at once; raise it where many visitors share one source address (NAT, offices). Zero or less removes the per-address cap |
 
 ### Tests
 
@@ -147,7 +148,7 @@ Every request enters through the connection cap, then a mux splits it into the J
 
 ```mermaid
 flowchart TD
-    Client["Browser or quiz-load"] --> Listener["Limited listener:<br/>caps simultaneously open connections"]
+    Client["Browser or quiz-load"] --> Listener["Limited listener:<br/>caps total and per-address connections"]
     Listener --> Server["http.Server:<br/>read/write/idle timeouts,<br/>error logs with client addresses redacted"]
     Server --> Mux{"Path prefix"}
     Mux -->|"/api/"| Headers["Security headers on every response<br/>(Cache-Control no-store, nosniff)"]

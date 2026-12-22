@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -104,6 +105,20 @@ func TestLimitConnectionsCloseUnblocksWaitingAccept(t *testing.T) {
 	}
 }
 
+// prepareConn completes a TCP handshake with addr and leaves the connection
+// open; used when only the server side of the accepted pair matters.
+func prepareConn(t *testing.T, addr string) net.Conn {
+	t.Helper()
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+	t.Cleanup(func() { conn.Close() })
+
+	return conn
+}
+
 // dialAndAccept connects to addr and waits for limited.Accept to hand back
 // that connection.
 func dialAndAccept(t *testing.T, limited net.Listener, addr string) (net.Conn, error) {
@@ -135,5 +150,229 @@ func dialAndAccept(t *testing.T, limited net.Listener, addr string) (net.Conn, e
 		conn.Close()
 		t.Fatal("Accept did not return in time")
 		return nil, errors.New("timeout")
+	}
+}
+
+// acceptLoop hands every connection the listener accepts to a channel, until
+// Accept fails. Tests that need to watch what happens to connections past a
+// cap use this instead of dialAndAccept, which only ever serves one pending
+// Accept call.
+func acceptLoop(t *testing.T, limited net.Listener) <-chan net.Conn {
+	t.Helper()
+
+	accepted := make(chan net.Conn)
+	go func() {
+		for {
+			conn, err := limited.Accept()
+			if err != nil {
+				close(accepted)
+				return
+			}
+			select {
+			case accepted <- conn:
+			case <-time.After(5 * time.Second):
+				conn.Close()
+				return
+			}
+		}
+	}()
+
+	return accepted
+}
+
+func TestLimitConnectionsPerAddressCapsOneAddress(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	// The global cap is high so only the per-address half can bite here.
+	limited, err := LimitConnectionsPerAddress(ln, 100, 2, nil)
+	if err != nil {
+		t.Fatalf("LimitConnectionsPerAddress: %v", err)
+	}
+	accepted := acceptLoop(t, limited)
+
+	// Two connections open and held: they fill this address's allowance of two.
+	prepareConn(t, ln.Addr().String()) // handshake only; the server side is what matters
+	firstServed := <-accepted
+	prepareConn(t, ln.Addr().String())
+	secondServed := <-accepted
+
+	// A third connection from that address is past its allowance. The client
+	// still completes the TCP handshake (the listener had no way to know the
+	// source before accepting), but the connection is closed without service.
+	third, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial third: %v", err)
+	}
+	defer third.Close()
+
+	_ = third.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(third, make([]byte, 1)); err == nil {
+		t.Error("third connection from a capped address was served instead of closed")
+	}
+
+	// Closing the accepted connections gives their allowance back.
+
+	// Nothing more should have been handed to the loop past the cap.
+	select {
+	case con := <-accepted:
+		if con != nil {
+			t.Error("an over-cap connection was accepted and served")
+			con.Close()
+		}
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	firstServed.Close()
+	secondServed.Close()
+
+	fourth, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial fourth: %v", err)
+	}
+	defer fourth.Close()
+
+	con := <-accepted
+	if con == nil {
+		t.Fatal("connection after release was not accepted")
+	}
+	con.Close()
+}
+
+func TestLimitConnectionsPerAddressExemptsTrustedProxies(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	// The test client connects from loopback and is listed as a trusted
+	// proxy, exactly as a proxied deployment sees its real clients' traffic
+	// arriving from one address. Per-address accounting must not touch it, or
+	// every visitor behind that proxy would fight over a handful of slots.
+	limited, err := LimitConnectionsPerAddress(ln, 100, 1, []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("LimitConnectionsPerAddress: %v", err)
+	}
+	accepted := acceptLoop(t, limited)
+
+	for i := range 3 {
+		conn, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatalf("dial connection %d: %v", i+1, err)
+		}
+		defer conn.Close()
+
+		served := <-accepted
+		if served == nil {
+			t.Fatalf("connection %d from a trusted proxy's address was not accepted", i+1)
+		}
+		served.Close()
+	}
+}
+
+func TestLimitConnectionsPerAddressRejectsBadProxyEntries(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	if _, err := LimitConnectionsPerAddress(ln, 10, 5, []string{"not-a-proxy"}); err == nil {
+		t.Error("LimitConnectionsPerAddress accepted a malformed trusted proxy entry")
+	}
+}
+
+func TestLimitConnectionsPerAddressStillEnforcesGlobalCap(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	// One global slot, no per-address limit: the first connection is taken,
+	// and a second from any address waits rather than being served.
+	limited, err := LimitConnectionsPerAddress(ln, 1, -1, nil)
+	if err != nil {
+		t.Fatalf("LimitConnectionsPerAddress: %v", err)
+	}
+
+	first, err := dialAndAccept(t, limited, ln.Addr().String())
+	if err != nil {
+		t.Fatalf("first connection: %v", err)
+	}
+	defer first.Close()
+
+	accepted := make(chan error, 1)
+	go func() {
+		conn, err := limited.Accept()
+		if err == nil {
+			conn.Close()
+		}
+		accepted <- err
+	}()
+
+	second, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial second: %v", err)
+	}
+	defer second.Close()
+
+	select {
+	case err := <-accepted:
+		t.Fatalf("Accept returned while at the global cap (err=%v)", err)
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	first.Close()
+
+	select {
+	case err := <-accepted:
+		if err != nil {
+			t.Fatalf("Accept after release: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Accept did not return after the held connection closed")
+	}
+}
+
+func TestLimitConnectionsPerAddressCloseUnblocksWaitingAccept(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	limited, err := LimitConnectionsPerAddress(ln, 1, -1, nil)
+	if err != nil {
+		t.Fatalf("LimitConnectionsPerAddress: %v", err)
+	}
+
+	first, err := dialAndAccept(t, limited, ln.Addr().String())
+	if err != nil {
+		t.Fatalf("first connection: %v", err)
+	}
+	defer first.Close()
+
+	accepted := make(chan error, 1)
+	go func() {
+		_, err := limited.Accept()
+		accepted <- err
+	}()
+
+	if err := limited.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	select {
+	case err := <-accepted:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Errorf("Accept after close = %v, want net.ErrClosed", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Accept did not return after the listener closed")
 	}
 }

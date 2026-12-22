@@ -26,11 +26,12 @@ const (
 
 func main() {
 	createRate := flag.Float64("create-rate-limit", 5, "allowed quiz creations per second per client address; zero or less disables limiting")
-	trustedProxies := flag.String("trusted-proxy", "", "comma-separated IPs or CIDRs of reverse proxies whose X-Forwarded-For header is honored; empty trusts none")
+	trustedProxies := flag.String("trusted-proxy", "", "comma-separated IPs or CIDRs of reverse proxies whose X-Forwarded-For header is honored; empty trusts none. Connections from a trusted proxy stand in for many clients and are exempt from the per-address connection limit.")
 	questionsPath := flag.String("questions", "", "path to a YAML questions file; empty uses the questions embedded in the binary")
 	maxSessions := flag.Int("max-sessions", web.DefaultMaxSessions, "how many open quizzes the store holds at once; zero or less uses the default")
 	maxQuizzesPerAddress := flag.Int("max-quizzes-per-address", web.DefaultMaxQuizzesPerAddress, "how many open quizzes one client address may hold at once; raise it where many visitors share an address. Zero or less removes the cap.")
 	maxConnections := flag.Int("max-connections", defaultMaxConnections, "cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap.")
+	maxConnectionsPerAddress := flag.Int("max-connections-per-address", web.DefaultMaxConnectionsPerAddress, "cap on connections one client address may hold open at once; raise it where many visitors share one source address (NAT, offices). Zero or less removes the per-address cap.")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -42,7 +43,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := run(ctx, listenAddr, limiter, *questionsPath, *maxSessions, *maxQuizzesPerAddress, *trustedProxies, *maxConnections); err != nil {
+	if err := run(ctx, listenAddr, limiter, *questionsPath, *maxSessions, *maxQuizzesPerAddress, *trustedProxies, *maxConnections, *maxConnectionsPerAddress); err != nil {
 		slog.Error("server stopped", "err", err)
 		os.Exit(1)
 	}
@@ -52,8 +53,11 @@ func main() {
 // per client address with limiter. Questions come from questionsPath when it
 // is set, and from the binary otherwise. The store holds at most maxSessions
 // open quizzes in total and at most maxQuizzesPerAddress open quizzes per
-// client address; a non-positive value removes either cap.
-func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter, questionsPath string, maxSessions int, maxQuizzesPerAddress int, trustedProxies string, maxConnections int) error {
+// client address; a non-positive value removes either cap. The listener holds
+// at most maxConnections connections in total and at most
+// maxConnectionsPerAddress from any one address, with connections arriving
+// from trustedProxies exempt from the per-address half.
+func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter, questionsPath string, maxSessions int, maxQuizzesPerAddress int, trustedProxies string, maxConnections int, maxConnectionsPerAddress int) error {
 	var questions []quiz.Question
 
 	var err error
@@ -89,14 +93,23 @@ func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter, quest
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	if maxConnections > 0 {
-		ln = web.LimitConnections(ln, maxConnections)
-		slog.Info("capped open connections", "max", maxConnections)
+
+	// Accept blocks while a cap is reached, so excess clients wait in the kernel
+	// backlog instead of consuming file descriptors. The per-address half keys
+	// connections by source address rather than socket, so one visitor cannot
+	// hold a large share of the pool with many ports either; connections from
+	// trustedProxies stand in for many clients and are bounded by the global cap
+	// alone. Zero or less removes each cap.
+	listener, err := web.LimitConnectionsPerAddress(ln, maxConnections, maxConnectionsPerAddress,
+		strings.Split(trustedProxies, ","))
+	if err != nil {
+		return fmt.Errorf("limit connections: %w", err)
 	}
+	slog.Info("capped open connections", "global", maxConnections, "per-address", maxConnectionsPerAddress)
 
 	go store.RunCleanup(ctx)
 
-	return web.Serve(ctx, ln, handler)
+	return web.Serve(ctx, listener, handler)
 }
 
 // sourceName describes where the questions came from, for the startup log.

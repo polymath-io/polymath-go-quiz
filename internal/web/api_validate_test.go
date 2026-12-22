@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -315,8 +316,30 @@ func rawRoundTrip(t *testing.T, addr, request string) *http.Response {
 // out on. The underlying error carries both ends of the connection
 // ("read tcp 127.0.0.1:port->127.0.0.1:port: i/o timeout"), so the log line
 // must not keep them.
+// lockedBuffer is a bytes.Buffer safe for concurrent writes: the server logs
+// from its own goroutines while tests wait on it, which a plain buffer would
+// race against under -race.
+type lockedBuffer struct {
+	mu     sync.Mutex
+	Buffer bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.Buffer.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.Buffer.String()
+}
+
 func Test_APIValidationErrorLogRedactsClientAddressOnTimeout(t *testing.T) {
-	var logs bytes.Buffer
+	var logs lockedBuffer
 
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
@@ -329,9 +352,9 @@ func Test_APIValidationErrorLogRedactsClientAddressOnTimeout(t *testing.T) {
 	}
 
 	server := &http.Server{
-		Handler:       newTestAPIHandler(t, store, apiTestQuestions),
-		ReadTimeout:   150 * time.Millisecond,
-		ErrorLog:      log.New(io.Discard, "", 0),
+		Handler:     newTestAPIHandler(t, store, apiTestQuestions),
+		ReadTimeout: 150 * time.Millisecond,
+		ErrorLog:    log.New(io.Discard, "", 0),
 	}
 	go server.Serve(listener)
 	t.Cleanup(func() {
