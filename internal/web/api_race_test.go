@@ -184,3 +184,50 @@ func checkAnswered(t *testing.T, label string, state api.QuizState, answer strin
 			label, answered+1, answer, *state.LastAnswer, *want)
 	}
 }
+
+// Test_APIConcurrentCreateSameAddressIsCapped races creations from one address
+// against the per-address allowance. Run with -race: it fails on a data race in
+// the store or the allowance bookkeeping, and even without it every creation
+// that passes the check inserts a quiz while none is ever removed (all stored
+// quizzes stay unfinished), so exactly MaxPerAddress of them may succeed.
+func Test_APIConcurrentCreateSameAddressIsCapped(t *testing.T) {
+	const allowance = 3
+	const workers = 12
+
+	store := &QuizStore{MaxPerAddress: allowance}
+	handler := newTestAPIHandler(t, store, apiTestQuestions)
+	// The per-address key is the address alone for IPv4 clients (see
+	// clientAddressGroup), so both the request and the assertion use it without
+	// a port.
+	const addr = "198.51.100.7"
+
+	var wg sync.WaitGroup
+	created := make([]int, workers)
+	for worker := range workers {
+		wg.Go(func() {
+			response := apiRequestFrom(handler, http.MethodPost, "/api/quizzes", "", addr)
+			switch response.Code {
+			case http.StatusCreated:
+				created[worker] = 1
+			case http.StatusTooManyRequests:
+				// refused, as expected past the allowance
+			default:
+				t.Errorf("create status = %d, want 201 or 429; body %s", response.Code, response.Body)
+			}
+		})
+	}
+	wg.Wait()
+
+	succeeded := 0
+	for _, ok := range created {
+		succeeded += ok
+	}
+	if succeeded != allowance {
+		t.Errorf("concurrent creates from one address: %d got 201, want exactly %d", succeeded, allowance)
+	}
+
+	held := storedQuizzesFor(store, addr)
+	if held != allowance {
+		t.Errorf("store holds %d quizzes from the address, want %d", held, allowance)
+	}
+}

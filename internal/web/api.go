@@ -201,12 +201,9 @@ func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRe
 	outcome := session.Quiz.SubmitAnswer(request.Body.Answer)
 	switch outcome.Result {
 	case quiz.SubmitAccepted:
-		if outcome.Status.Phase == quiz.QuizPhaseDone {
-			// The last question has been answered: the quiz no longer occupies one
-			// of its address's open slots, even though it stays in the store until
-			// its TTL expires.
-			s.store.MarkFinished(request.QuizId)
-		}
+		// Finishing a quiz needs no store bookkeeping: the finished quiz stays in
+		// the store and keeps counting against its address's allowance, and the
+		// next creation drops it — or another finished one — to make room.
 		state, err := toQuizState(session.ID, outcome.Spec, outcome.Status)
 		if err != nil {
 			return nil, err
@@ -229,9 +226,10 @@ func (s *APIServer) RestartQuiz(ctx context.Context, request api.RestartQuizRequ
 		return api.RestartQuiz404JSONResponse(notFoundBody), nil
 	}
 
+	// Restarting needs no store bookkeeping either: the quiz stays stored and
+	// counts against its address's allowance, and an unfinished quiz — a
+	// restarted one included — is never dropped to make room for a new quiz.
 	spec, status := session.Quiz.Restart()
-	// A restarted quiz is open again, so it takes its address's allowance back.
-	s.store.MarkRestarted(request.QuizId)
 	state, err := toQuizState(session.ID, spec, status)
 	if err != nil {
 		return nil, err

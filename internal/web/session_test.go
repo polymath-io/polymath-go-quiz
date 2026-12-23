@@ -425,71 +425,200 @@ func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
 	}
 }
 
-// Test_QuizStoreFinishedAndRestartedAccounting covers the accounting edges of
-// the per-address allowance that the API tests cannot reach directly: marking a
-// finished quiz finished twice must not release its slot twice, restarting a
-// quiz that is still counted must be a no-op, and every removal path (expiry,
-// cleanup) must respect whether the session still holds a slot.
-func Test_QuizStoreFinishedAndRestartedAccounting(t *testing.T) {
-	store := &QuizStore{MaxPerAddress: 1}
-	questions := []quiz.Question{{Prompt: "Pick a letter", CorrectAnswer: "a", Options: []string{"a", "b"}}}
-	const addr = "198.51.100.7"
+// storedQuizzesFor counts how many quizzes an address currently holds in the
+// store, finished or not. It is the view every per-address decision keys on.
+func storedQuizzesFor(store *QuizStore, address string) int {
+	count := 0
+	for _, session := range store.sessions {
+		if session.address == address {
+			count++
+		}
+	}
+	return count
+}
+
+// Test_QuizStoreCountsEveryStoredQuizTowardAddressAllowance pins the rule that
+// every quiz an address has in the store counts against its allowance,
+// finished or not. An address that creates a quiz and answers it through, over
+// and over, must never hold more than MaxPerAddress store slots — creations
+// past the cap drop the address's expired quizzes first and then its oldest
+// finished one to make room — while a different address can still create one.
+// This closes the hole where finished quizzes stopped counting against the
+// allowance while keeping their store slot until the TTL, letting one visitor
+// cycle create-and-finish into filling every store slot.
+func Test_QuizStoreCountsEveryStoredQuizTowardAddressAllowance(t *testing.T) {
+	const allowance = 20
+	const rounds = 50
+
+	store := &QuizStore{MaxPerAddress: allowance}
+	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red", "blue"}}}
+	const addr = "192.0.2.1"
+	const otherAddr = "198.51.100.42"
+
+	other, err := store.NewSession(questions, otherAddr)
+	if err != nil {
+		t.Fatalf("NewSession() from another address before the loop: %v", err)
+	}
+	if _, ok := store.Get(other.ID); !ok {
+		t.Fatal("Get() lost the other address's session")
+	}
+
+	var created []*Session
+	for i := range rounds {
+		session, err := store.NewSession(questions, addr)
+		if err != nil {
+			t.Fatalf("NewSession() #%d from one address: %v", i+1, err)
+		}
+		created = append(created, session)
+
+		// However many finished quizzes this address leaves in the store, it never
+		// holds more than its allowance of store slots.
+		if held := storedQuizzesFor(store, addr); held > allowance {
+			t.Fatalf("after %d rounds from one address the store holds %d of its slots, want at most %d",
+				i+1, held, allowance)
+		}
+
+		if i == 2*allowance-1 {
+			// Midway through the cycle, another address is never locked out.
+			if _, err := store.NewSession(questions, otherAddr); err != nil {
+				t.Fatalf("NewSession() from a different address during the loop: %v", err)
+			}
+		}
+
+		outcome := session.Quiz.SubmitAnswer("red")
+		if outcome.Result != quiz.SubmitAccepted || outcome.Status.Phase != quiz.QuizPhaseDone {
+			t.Fatalf("finishing round %d: result = %v, phase = %q; want accepted and Done",
+				i+1, outcome.Result, outcome.Status.Phase)
+		}
+	}
+
+	// The oldest finished quizzes were dropped as room was needed; the newest
+	// allowance's worth is what remains.
+	for _, session := range created[:rounds-allowance] {
+		if _, ok := store.Get(session.ID); ok {
+			t.Errorf("Get(%q) found a quiz that should have been dropped to make room", session.ID)
+		}
+	}
+	for i := rounds - allowance; i < rounds; i++ {
+		if _, ok := store.Get(created[i].ID); !ok {
+			t.Errorf("Get(%q) lost a recent quiz the address still holds", created[i].ID)
+		}
+	}
+
+	// Another address can still create one after all that cycling.
+	if _, err := store.NewSession(questions, otherAddr); err != nil {
+		t.Fatalf("NewSession() from a different address after the loop: %v", err)
+	}
+}
+
+// Test_QuizStoreFinishedVisitorAlwaysCanStartNewQuizzes pins that a visitor who
+// has finished every quiz they hold can always start another one without
+// waiting for any TTL — and that doing so keeps store usage within the
+// allowance instead of cycling finished quizzes into it.
+func Test_QuizStoreFinishedVisitorAlwaysCanStartNewQuizzes(t *testing.T) {
+	const allowance = 3
+
+	store := &QuizStore{MaxPerAddress: allowance}
+	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red", "blue"}}}
+	const addr = "192.0.2.1"
+
+	for round := range 6 {
+		session, err := store.NewSession(questions, addr)
+		if err != nil {
+			t.Fatalf("NewSession() in round %d for a visitor who finished everything: %v", round+1, err)
+		}
+
+		outcome := session.Quiz.SubmitAnswer("red")
+		if outcome.Result != quiz.SubmitAccepted || outcome.Status.Phase != quiz.QuizPhaseDone {
+			t.Fatalf("finishing round %d: result = %v, phase = %q; want accepted and Done", round+1, outcome.Result, outcome.Status.Phase)
+		}
+
+		if held := storedQuizzesFor(store, addr); held > allowance {
+			t.Fatalf("after round %d the store holds %d quizzes from one address, want at most %d", round+1, held, allowance)
+		}
+	}
+}
+
+// Test_QuizStoreEvictsOldestFinishedToMakeRoom pins which quiz is dropped when
+// a creation past the allowance has to make room: the oldest finished one, not
+// the newest, and never an unfinished quiz.
+func Test_QuizStoreEvictsOldestFinishedToMakeRoom(t *testing.T) {
+	const allowance = 2
+
+	store := &QuizStore{MaxPerAddress: allowance}
+	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red", "blue"}}}
+	const addr = "192.0.2.1"
 
 	first, err := store.NewSession(questions, addr)
 	if err != nil {
-		t.Fatalf("NewSession() error = %v", err)
+		t.Fatalf("NewSession() first: %v", err)
 	}
-	if _, err := store.NewSession(questions, addr); !errors.Is(err, ErrTooManyQuizzesPerAddress) {
-		t.Fatalf("second NewSession() error = %v, want ErrTooManyQuizzesPerAddress", err)
-	}
-
-	// Marking the finished quiz finished again must be a no-op, not a second
-	// release that would give the allowance back for someone else's quiz.
-	store.MarkFinished(first.ID)
-	store.MarkFinished(first.ID)
-	if open := store.openByAddress[addr]; open != 0 {
-		t.Errorf("open slots after finishing twice = %d, want 0", open)
-	}
-
-	// The allowance is free again...
 	second, err := store.NewSession(questions, addr)
 	if err != nil {
-		t.Fatalf("NewSession() after finishing error = %v", err)
-	}
-	if open := store.openByAddress[addr]; open != 1 {
-		t.Errorf("open slots after one more quiz = %d, want 1", open)
+		t.Fatalf("NewSession() second: %v", err)
 	}
 
-	// ...and an unknown ID changes nothing.
-	store.MarkFinished("does-not-exist")
-	store.MarkRestarted("does-not-exist")
-	if open := store.openByAddress[addr]; open != 1 {
-		t.Errorf("open slots after unknown IDs = %d, want 1", open)
+	// Make the ages explicit so "oldest" is unambiguous even if both sessions
+	// were created within one clock tick.
+	base := time.Now()
+	store.sessions[first.ID].createdAt = base
+	store.sessions[second.ID].createdAt = base.Add(time.Hour)
+
+	first.Quiz.SubmitAnswer("red")
+	second.Quiz.SubmitAnswer("red")
+
+	// The next quiz drops the older finished one to make room.
+	third, err := store.NewSession(questions, addr)
+	if err != nil {
+		t.Fatalf("NewSession() third: %v", err)
+	}
+	if third.ID == first.ID || third.ID == second.ID {
+		t.Fatal("NewSession() returned the ID of an existing quiz")
 	}
 
-	// Restarting the finished quiz takes its slot back; the count may go over
-	// the allowance because restart has no error response, and it blocks new
-	// quizzes from that address until those finish or expire.
-	store.MarkRestarted(first.ID)
-	if open := store.openByAddress[addr]; open != 2 {
-		t.Errorf("open slots after restart = %d, want 2", open)
+	if _, ok := store.Get(first.ID); ok {
+		t.Error("the oldest finished quiz was not dropped to make room for a new one")
 	}
+	if _, ok := store.Get(second.ID); !ok {
+		t.Error("the newer finished quiz was dropped instead of the oldest one")
+	}
+	if got, ok := store.Get(third.ID); !ok || got.ID != third.ID {
+		t.Errorf("Get(%q) after creation: found = %t, want the new quiz", third.ID, ok)
+	}
+}
+
+// Test_QuizStoreNeverEvictsUnfinishedQuizzesToMakeRoom pins that only finished
+// quizzes are dropped when an address at its allowance asks for room. A quiz
+// that was finished and then restarted is unfinished again: it must survive,
+// and with nothing else droppable the new quiz is refused instead.
+func Test_QuizStoreNeverEvictsUnfinishedQuizzesToMakeRoom(t *testing.T) {
+	store := &QuizStore{MaxPerAddress: 1}
+	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red", "blue"}}}
+	const addr = "192.0.2.1"
+
+	first, err := store.NewSession(questions, addr)
+	if err != nil {
+		t.Fatalf("NewSession() first: %v", err)
+	}
+	if outcome := first.Quiz.SubmitAnswer("red"); outcome.Status.Phase != quiz.QuizPhaseDone {
+		t.Fatalf("finishing the quiz: phase = %q, want Done", outcome.Status.Phase)
+	}
+
+	// A restart brings it back to unfinished, so it is no longer droppable.
+	first.Quiz.Restart()
+
+	// The only quiz this address holds is unfinished: creating one more must be
+	// refused with ErrTooManyQuizzesPerAddress.
 	if _, err := store.NewSession(questions, addr); !errors.Is(err, ErrTooManyQuizzesPerAddress) {
-		t.Fatalf("NewSession() while over the allowance error = %v, want ErrTooManyQuizzesPerAddress", err)
+		t.Fatalf("NewSession() with only an unfinished quiz stored: error = %v, want ErrTooManyQuizzesPerAddress", err)
 	}
 
-	// Restarting a quiz that is still counted is a no-op.
-	store.MarkRestarted(second.ID)
-	if open := store.openByAddress[addr]; open != 2 {
-		t.Errorf("open slots after restarting a counted quiz = %d, want 2", open)
+	// ...and the restarted quiz survived the refused creation.
+	got, ok := store.Get(first.ID)
+	if !ok {
+		t.Fatal("Get() lost the restarted quiz after a refused creation")
 	}
-
-	// Expiry and cleanup release only sessions that still hold a slot: both
-	// were counted again by now, so both give their slots back exactly once.
-	if removed := store.CleanupExpired(time.Now().Add(2 * sessionTTL)); removed != 2 {
-		t.Errorf("CleanupExpired() removed %d sessions, want 2", removed)
-	}
-	if len(store.openByAddress) != 0 {
-		t.Errorf("open slots after cleanup = %+v, want none", store.openByAddress)
+	if _, status := got.Quiz.Snapshot(); status.Phase != quiz.QuizPhasePending {
+		t.Errorf("restarted quiz phase = %q, want Pending", status.Phase)
 	}
 }

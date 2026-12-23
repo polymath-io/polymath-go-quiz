@@ -29,7 +29,7 @@ func main() {
 	trustedProxies := flag.String("trusted-proxy", "", "comma-separated IPs or CIDRs of reverse proxies whose X-Forwarded-For header is honored; empty trusts none. Connections from a trusted proxy stand in for many clients and are exempt from the per-address connection limit.")
 	questionsPath := flag.String("questions", "", "path to a YAML questions file; empty uses the questions embedded in the binary")
 	maxSessions := flag.Int("max-sessions", web.DefaultMaxSessions, "how many open quizzes the store holds at once; zero or less uses the default")
-	maxQuizzesPerAddress := flag.Int("max-quizzes-per-address", web.DefaultMaxQuizzesPerAddress, "how many open quizzes one client address may hold at once; raise it where many visitors share an address. Zero or less removes the cap.")
+	maxQuizzesPerAddress := flag.Int("max-quizzes-per-address", web.DefaultMaxQuizzesPerAddress, "how many quizzes one client address may keep in the store at once, finished or not; a creation past the cap drops the address's expired quizzes first and then its oldest finished one to make room. Raise it where many visitors share an address. Zero or less removes the cap.")
 	maxConnections := flag.Int("max-connections", defaultMaxConnections, "cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap.")
 	maxConnectionsPerAddress := flag.Int("max-connections-per-address", web.DefaultMaxConnectionsPerAddress, "cap on connections one client address may hold open at once; raise it where many visitors share one source address (NAT, offices). Zero or less removes the per-address cap.")
 	flag.Parse()
@@ -52,8 +52,10 @@ func main() {
 // run serves the quiz on addr until ctx is cancelled, limiting quiz creation
 // per client address with limiter. Questions come from questionsPath when it
 // is set, and from the binary otherwise. The store holds at most maxSessions
-// open quizzes in total and at most maxQuizzesPerAddress open quizzes per
-// client address; a non-positive value removes either cap. The listener holds
+// sessions in total and at most maxQuizzesPerAddress quizzes — finished or not —
+// per client address, dropping an address's expired quizzes and then its oldest
+// finished one to make room when it asks for more; a non-positive value removes
+// either cap. The listener holds
 // at most maxConnections connections in total and at most
 // maxConnectionsPerAddress from any one address, with connections arriving
 // from trustedProxies exempt from the per-address half.

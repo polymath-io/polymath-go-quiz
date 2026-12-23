@@ -220,8 +220,8 @@ func resolveClientAddress(r *http.Request, trustedProxies []netip.Prefix) string
 }
 
 // clientAddressGroup collapses an address to the identity every per-client
-// limit keys on, so the rate limiter, the open-quiz allowance and the connection
-// cap agree on who a visitor is. IPv4 clients stay individual because one host
+// limit keys on, so the rate limiter, the per-address quiz allowance and the
+// connection cap agree on who a visitor is. IPv4 clients stay individual because one host
 // behind NAT may legitimately serve many unrelated visitors from the same
 // address. For IPv6 a /64 is the smallest subnet providers hand to a single
 // customer, so every address inside it counts as the same client instead of
