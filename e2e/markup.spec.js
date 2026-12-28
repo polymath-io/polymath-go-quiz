@@ -71,14 +71,31 @@ test('markup in a prompt is shown as text', async ({ page }) => {
   await page.goto(baseURL + '/');
   await page.getByRole('button', { name: 'Start quiz' }).click();
 
+  // Wait for the quiz view to render before checking anything: the wait below
+  // is measured from now, not from the Start click. The broken image's onerror
+  // handler then runs asynchronously after insertion, so give the error event a
+  // moment before reading window.pwned.
+  await page.locator('legend').waitFor();
+  await page.waitForTimeout(300);
+
+  // A tripwire, not today's detector: browsers never execute <script> tags
+  // inserted through innerHTML, and this app's strict CSP (default-src 'none',
+  // no script-src-attr) blocks inline handlers however the markup was
+  // inserted — so pwned stays undefined even if rendering ever switched to
+  // innerHTML. If that policy is ever relaxed, a broken image's onerror would
+  // fire and fail this check.
+  expect(await page.evaluate(() => window.pwned)).toBeUndefined();
+
   const legend = page.locator('legend');
   await expect(legend).toContainText('<b>bold</b>');
   await expect(legend).toContainText('<script>window.pwned = 1;</script>');
+  await expect(legend).toContainText('onerror="window.pwned = 1;"');
 
-  // The tags rendered as literal characters, not elements: no <b> and no
-  // executed script. If innerHTML had ever been used, pwned would be set.
+  // The real detector for an innerHTML regression: everything above must have
+  // stayed literal text, so no real elements may exist here — an innerHTML
+  // switch would turn <b> and <img> into live nodes and fail these counts.
   expect(await legend.locator('b').count()).toBe(0);
-  expect(await page.evaluate(() => window.pwned)).toBeUndefined();
+  expect(await legend.locator('img').count()).toBe(0);
 });
 
 test('markup in an option is shown as text', async ({ page }) => {

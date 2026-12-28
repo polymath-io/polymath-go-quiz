@@ -124,7 +124,7 @@ The Playwright suite under `e2e/` drives the full quiz flow in Chromium: start, 
 
 ```bash
 cd e2e
-npm install                   # once; needs Node.js, versions pinned by package.json
+npm ci                        # once; needs Node.js; exact versions from the committed lock file
 npx playwright install chromium # once; downloads the browser (~150 MB)
 npx playwright test            # or: npm test
 ```
