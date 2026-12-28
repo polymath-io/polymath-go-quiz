@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	listenAddr = ":8083"
+	defaultListenAddr = ":8083"
 
 	// defaultMaxConnections stays above the largest planned load test (2000
 	// users, one connection each) with headroom. Hosts with a low ulimit -n
@@ -32,6 +32,7 @@ func main() {
 	maxQuizzesPerAddress := flag.Int("max-quizzes-per-address", web.DefaultMaxQuizzesPerAddress, "how many quizzes one client address may keep in the store at once, finished or not; a creation past the cap drops the address's expired quizzes first and then its oldest finished one to make room. Raise it where many visitors share an address. Zero or less removes the cap.")
 	maxConnections := flag.Int("max-connections", defaultMaxConnections, "cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap.")
 	maxConnectionsPerAddress := flag.Int("max-connections-per-address", web.DefaultMaxConnectionsPerAddress, "cap on connections one client address may hold open at once; raise it where many visitors share one source address (NAT, offices). Zero or less removes the per-address cap.")
+	listenAddr := flag.String("addr", defaultListenAddr, "address to listen on, a host:port pair such as :8083 or 127.0.0.1:9090")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -43,7 +44,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := run(ctx, listenAddr, limiter, *questionsPath, *maxSessions, *maxQuizzesPerAddress, *trustedProxies, *maxConnections, *maxConnectionsPerAddress); err != nil {
+	if err := run(ctx, *listenAddr, limiter, *questionsPath, *maxSessions, *maxQuizzesPerAddress, *trustedProxies, *maxConnections, *maxConnectionsPerAddress); err != nil {
 		slog.Error("server stopped", "err", err)
 		os.Exit(1)
 	}
