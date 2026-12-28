@@ -191,15 +191,17 @@ flowchart LR
 
 ### CI workflow
 
-Three independent jobs run on every push to `main` or `dev` and on every pull request; none depends on another. Each job checks out the code and installs Go from `go.mod`. Actions are pinned to commit SHAs, and each job asks for read-only repository permissions only.
+Four independent jobs run on every push to `main` or `dev` and on every pull request; none depends on another. Each job checks out the code and installs Go from `go.mod`. Actions are pinned to commit SHAs, tools are pinned to the commits behind their release tags, and each job asks for read-only repository permissions only.
 
 ```mermaid
 flowchart LR
     Trigger["Push to main or dev,<br/>or a pull request"] --> test
+    Trigger --> lint
     Trigger --> govulncheck
     Trigger --> generate
 
     test --> checkTest["gofmt check, go vet,<br/>go test -race ./..."]
+    lint --> checkLint["golangci-lint, pinned to v2.16.0 by commit:<br/>standard linter set plus six additions (see .golangci.yml)"]
     govulncheck --> checkVuln["govulncheck, pinned to v1.11.0 by commit:<br/>fails on any reachable known vulnerability"]
     generate --> checkGen["npm install, go generate ./...,<br/>fails if the generated files changed"]
 ```
