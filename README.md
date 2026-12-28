@@ -94,6 +94,7 @@ The server listens on `:8083`; open <http://localhost:8083/> in a browser. Usefu
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
+| `-addr` | `:8083` | Address to listen on, a host:port pair; useful for running more than one server side by side |
 | `-questions` | embedded questions | Path to a YAML questions file to load instead of the embedded set |
 | `-create-rate-limit` | 5 | Quiz creations per second per client address; zero or less disables limiting |
 | `-trusted-proxy` | none | Comma-separated IPs or CIDRs whose `X-Forwarded-For` header is honored. Clients can forge that header, so trust it only for a real reverse proxy in front of the app |
@@ -115,6 +116,17 @@ Fuzz targets do not run continuously; plain `go test` only exercises their seed 
 go test -fuzz=FuzzParseQuestions   -fuzztime=1m ./internal/quiz/
 go test -fuzz=FuzzAPIQuizPath      -fuzztime=1m ./internal/web/
 go test -fuzz=FuzzSubmitAnswerBody -fuzztime=1m ./internal/web/
+```
+
+### Browser tests
+
+The Playwright suite under `e2e/` drives the full quiz flow in Chromium: start, answer through to the end, reload mid-quiz, restart, unknown and malformed quiz IDs, and markup in question text shown as inert text. It starts its own server on port 8083 (locally it reuses one that is already listening; CI always starts a fresh one):
+
+```bash
+cd e2e
+npm install                   # once; needs Node.js, versions pinned by package.json
+npx playwright install chromium # once; downloads the browser (~150 MB)
+npx playwright test            # or: npm test
 ```
 
 ### Load test
@@ -191,17 +203,19 @@ flowchart LR
 
 ### CI workflow
 
-Four independent jobs run on every push to `main` or `dev` and on every pull request; none depends on another. Each job checks out the code and installs Go from `go.mod`. Actions are pinned to commit SHAs, tools are pinned to the commits behind their release tags, and each job asks for read-only repository permissions only.
+Five independent jobs run on every push to `main` or `dev` and on every pull request; none depends on another. Each job checks out the code and installs Go from `go.mod`; the generate and browser jobs also set up Node.js. Actions are pinned to commit SHAs, tools are pinned to the commits behind their release tags, and each job asks for read-only repository permissions only.
 
 ```mermaid
 flowchart LR
     Trigger["Push to main or dev,<br/>or a pull request"] --> test
     Trigger --> lint
+    Trigger --> browser
     Trigger --> govulncheck
     Trigger --> generate
 
     test --> checkTest["gofmt check, go vet,<br/>go test -race ./..."]
     lint --> checkLint["golangci-lint, pinned to v2.16.0 by commit:<br/>standard linter set plus six additions (see .golangci.yml)"]
+    browser --> checkBrowser["Playwright on Chromium, driven by the e2e suite:<br/>full quiz flow incl. unknown IDs and inert markup"]
     govulncheck --> checkVuln["govulncheck, pinned to v1.11.0 by commit:<br/>fails on any reachable known vulnerability"]
     generate --> checkGen["npm install, go generate ./...,<br/>fails if the generated files changed"]
 ```
