@@ -74,9 +74,9 @@ Added beyond the original plan:
 
 1. ~~Add `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` to the API's JSON responses, so a shared proxy cannot keep a copy of a quiz state.~~
 2. Keep responses small, or document the risk: a slow client that never reads a response larger than the OS network buffers holds a server goroutine until `WriteTimeout` (10 s). Check this once the YAML file can make the question list long.
-3. Add an automated browser test (Playwright) that runs the full quiz flow in CI: start, answer, finish, reload, restart, unknown and malformed quiz IDs, and markup in a prompt shown as text.
+3. ~~Add an automated browser test (Playwright) that runs the full quiz flow in CI: start, answer, finish, reload, restart, unknown and malformed quiz IDs, and markup in a prompt shown as text.~~ (See “Browser tests” below; runs in CI’s `browser` job.)
 4. ~~Add fuzz tests (`go test -fuzz`) for request bodies, quiz IDs, and the YAML questions loader.~~ (Three targets; their seed inputs run with plain `go test`.)
-5. Run `golangci-lint` in CI, pinned to a version like the other CI tools.
+5. ~~Run `golangci-lint` in CI, pinned to a version like the other CI tools.~~ (Done with v2.16.0, pinned by commit hash like the other tools; rules live in `.golangci.yml`.)
 6. ~~Add a "how to run" section to the README: start the server, open the page, regenerate the API code, and run the tests and the load test.~~ (See below.)
 7. ~~Add diagrams to the README as Mermaid blocks, which GitHub renders and which stay editable as text: the request flow (browser, page script, JSON API, validation, quiz store), the quiz lifecycle (start, answer, done, restart, expiry), the code generation pipeline (TypeSpec to OpenAPI to oapi-codegen), and the CI workflow.~~ (See below.)
 
