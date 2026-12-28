@@ -105,7 +105,7 @@ func (s *stats) recordCycle() {
 // a run that never reached the server — wrong address, hung process, or
 // everything cancelled before a response landed — measured nothing, and a PASS
 // there would hide exactly the failure worth seeing.
-func (s *stats) report(users int) loadReport {
+func (s *stats) report() loadReport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -151,41 +151,47 @@ func lastOrZero(sorted []time.Duration) time.Duration {
 	return sorted[len(sorted)-1]
 }
 
+// say writes formatted text to w and ignores the error: the report is for
+// humans watching a run, and losing a line of it does not change its verdict.
+func say(w io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(w, format, args...)
+}
+
 // printReport writes the human-readable summary and returns whether the run
 // passed every check.
 func printReport(w io.Writer, users int, duration time.Duration, report loadReport) bool {
-	fmt.Fprintf(w, "users: %d, duration: %s\n", users, duration)
-	fmt.Fprintf(w, "requests: %d, cycles completed: %d\n", report.Requests, report.Cycles)
+	say(w, "users: %d, duration: %s\n", users, duration)
+	say(w, "requests: %d, cycles completed: %d\n", report.Requests, report.Cycles)
 
 	if len(report.StatusCounts) > 0 {
-		fmt.Fprintln(w, "status counts:")
+		say(w, "status counts:\n")
 		keys := make([]string, 0, len(report.StatusCounts))
 		for key := range report.StatusCounts {
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			fmt.Fprintf(w, "  %-14s %d\n", key, report.StatusCounts[key])
+			say(w, "  %-14s %d\n", key, report.StatusCounts[key])
 		}
 	}
 
-	fmt.Fprintf(w, "errors: %d\n", report.ErrorCount)
+	say(w, "errors: %d\n", report.ErrorCount)
 	for _, sample := range report.ErrorSamples {
-		fmt.Fprintf(w, "  sample: %s\n", sample)
+		say(w, "  sample: %s\n", sample)
 	}
 
 	if report.Requests == 0 {
-		fmt.Fprintln(w, "note: no request completed; the run measured nothing")
+		say(w, "note: no request completed; the run measured nothing\n")
 	}
 
-	fmt.Fprintf(w, "latency p50/p95/p99/max: %s / %s / %s / %s\n",
+	say(w, "latency p50/p95/p99/max: %s / %s / %s / %s\n",
 		report.LatencyP50, report.LatencyP95, report.LatencyP99, report.MaxLatency)
 
 	if report.Failed {
-		fmt.Fprintln(w, "RESULT: FAIL")
+		say(w, "RESULT: FAIL\n")
 		return false
 	}
-	fmt.Fprintln(w, "RESULT: PASS")
+	say(w, "RESULT: PASS\n")
 	return true
 }
 
@@ -255,7 +261,7 @@ func (c *apiClient) call(ctx context.Context, op, method, path string, body any,
 		c.stats.recordError(op + " request failed: " + err.Error())
 		return api.QuizState{}, fmt.Errorf("%s request: %w", op, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 
 	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if err != nil {
@@ -310,7 +316,7 @@ func (c *apiClient) create(ctx context.Context) (api.QuizState, error) {
 // answer submits one answer and checks the quiz advanced by exactly one step,
 // or finished when the last question was answered.
 func (c *apiClient) answer(ctx context.Context, id string, previous int32, answer string) (api.QuizState, error) {
-	return c.call(ctx, "answer", http.MethodPost, "/api/quizzes/"+string(id)+"/answers",
+	return c.call(ctx, "answer", http.MethodPost, "/api/quizzes/"+id+"/answers",
 		api.SubmitAnswerRequest{Answer: answer},
 		func(state api.QuizState) error {
 			if state.Id != id {
@@ -341,7 +347,7 @@ func (c *apiClient) answer(ctx context.Context, id string, previous int32, answe
 // restart starts the quiz over and checks that every field is back to its
 // initial shape.
 func (c *apiClient) restart(ctx context.Context, id string) (api.QuizState, error) {
-	return c.call(ctx, "restart", http.MethodPost, "/api/quizzes/"+string(id)+"/restart", nil, func(state api.QuizState) error {
+	return c.call(ctx, "restart", http.MethodPost, "/api/quizzes/"+id+"/restart", nil, func(state api.QuizState) error {
 		if state.Id != id {
 			return errors.New("quiz id changed")
 		}
@@ -447,7 +453,7 @@ func runLoad(ctx context.Context, cfg loadConfig) (loadReport, error) {
 		<-done
 	}
 
-	return shared.report(cfg.Users), nil
+	return shared.report(), nil
 }
 
 func main() {
@@ -463,7 +469,7 @@ func main() {
 
 	report, err := runLoad(ctx, cfg)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "quiz-load:", err)
+		_, _ = fmt.Fprintln(os.Stderr, "quiz-load:", err)
 		os.Exit(1)
 	}
 

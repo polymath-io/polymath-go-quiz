@@ -107,16 +107,14 @@ func TestLimitConnectionsCloseUnblocksWaitingAccept(t *testing.T) {
 
 // prepareConn completes a TCP handshake with addr and leaves the connection
 // open; used when only the server side of the accepted pair matters.
-func prepareConn(t *testing.T, addr string) net.Conn {
+func prepareConn(t *testing.T, addr string) {
 	t.Helper()
 
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("dial %s: %v", addr, err)
 	}
-	t.Cleanup(func() { conn.Close() })
-
-	return conn
+	t.Cleanup(func() { _ = conn.Close() })
 }
 
 // dialAndAccept connects to addr and waits for limited.Accept to hand back
