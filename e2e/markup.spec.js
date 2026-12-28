@@ -6,7 +6,6 @@
 
 const { test, expect } = require('@playwright/test');
 const { execFileSync, spawn } = require('node:child_process');
-const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
@@ -30,8 +29,9 @@ async function freePort() {
   });
 }
 
-// waitForServer polls the root page until it answers, up to about 15 s; go run
-// reuses the build cache so this is normally well under a second.
+// waitForServer polls the root page until it answers, up to about 15 s. The
+// binary is already built by the time this runs, so in practice this only
+// covers server startup and finishes in well under a second.
 async function waitForServer(url) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
