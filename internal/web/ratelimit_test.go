@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,8 +177,9 @@ func Test_CreateRateLimiter_ClientAddress(t *testing.T) {
 			want:       "203.0.113.10",
 		},
 		{
-			// The trusted proxy's view is the last entry; an older one it passed
-			// through may have been chosen by a client that forged the request.
+			// A broken entry ends the walk at the peer: everything further left
+			// predates this request's arrival at the trusted proxy and may have
+			// been chosen by a client that forged it.
 			name:       "unparseable last entry never falls back to older entries",
 			remoteAddr: "203.0.113.10:54321",
 			xff:        "192.0.2.77, 70.41.3.18, unknown",
@@ -227,8 +229,8 @@ func Test_CreateRateLimiter_ClientAddress(t *testing.T) {
 
 // Test_CreateRateLimiter_ClientAddressJoinsHeaderLines checks that an XFF list
 // split across several header lines is treated as one list: a proxy that sends
-// the newer entries on a later line must not have them ignored, and only the
-// very last entry of the joined list identifies the caller.
+// newer entries on a later line must not have them ignored, and what decides
+// the caller is the same single entry the unsplit list would pick.
 func Test_CreateRateLimiter_ClientAddressJoinsHeaderLines(t *testing.T) {
 	trusted, err := NewCreateRateLimiter(1, []string{"203.0.113.0/24"})
 	if err != nil {
@@ -545,5 +547,132 @@ func Test_CreateRateLimiter_GroupsIPv6WithinSamePrefix(t *testing.T) {
 		if limiter.buckets[key] == nil {
 			t.Errorf("limiter has no bucket for %q", key)
 		}
+	}
+}
+
+// Test_CreateRateLimiter_ClientAddressWalksHeaderFromRight pins how the caller
+// identity is picked when a chain of proxies appended itself to X-Forwarded-
+// For: the list is walked from its right end — the hop closest to this server —
+// and the first entry that is not one of the configured trusted proxies wins,
+// so a load balancer that appends its own address does not collapse every
+// visitor into one shared bucket. An entry that does not parse ends the walk at
+// the peer rather than trusting anything further left, and if every entry is a
+// known proxy there is no verifiable client left to attribute.
+func Test_CreateRateLimiter_ClientAddressWalksHeaderFromRight(t *testing.T) {
+	const lb = "198.51.100.10"
+
+	tests := []struct {
+		name       string
+		trusted    []string
+		remoteAddr string
+		xff        string
+		want       string
+	}{
+		{
+			name:       "trusted load balancer hop is skipped so the client wins",
+			trusted:    []string{lb},
+			remoteAddr: lb + ":443",
+			xff:        "203.0.113.7, " + lb,
+			want:       "203.0.113.7",
+		},
+		{
+			name:       "forged entry left of the client is never reached",
+			trusted:    []string{lb},
+			remoteAddr: lb + ":443",
+			xff:        "192.0.2.66, 203.0.113.7, " + lb,
+			want:       "203.0.113.7",
+		},
+		{
+			name:       "unparseable entry ends the walk at the peer address",
+			trusted:    []string{lb},
+			remoteAddr: lb + ":443",
+			xff:        "192.0.2.66, not-an-address, " + lb,
+			want:       lb, // the peer; the forged entry further left must never be used
+		},
+		{
+			name:       "load balancer outside the trusted list is believed as today",
+			trusted:    []string{"10.0.0.1"}, // an unrelated proxy; the LB is not listed
+			remoteAddr: lb + ":443",
+			xff:        "203.0.113.7, " + lb,
+			want:       lb, // untrusted peer: the header is ignored entirely
+		},
+		{
+			name:       "every entry trusted falls back to the peer",
+			trusted:    []string{lb, "203.0.113.7"},
+			remoteAddr: lb + ":443",
+			xff:        "203.0.113.7, " + lb,
+			want:       lb,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			limiter, err := NewCreateRateLimiter(1, tt.trusted)
+			if err != nil {
+				t.Fatalf("NewCreateRateLimiter: %v", err)
+			}
+
+			request := httptest.NewRequest(http.MethodPost, "/api/quizzes", nil)
+			request.RemoteAddr = tt.remoteAddr
+			if tt.xff != "" {
+				request.Header.Set("X-Forwarded-For", tt.xff)
+			}
+
+			if got := limiter.clientAddress(request); got != tt.want {
+				t.Errorf("clientAddress() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// Test_CreateRateLimiter_EachVisitorBehindTrustedLoadBalancerCanCreate is the
+// end-to-end shape of the bug the right-to-left walk fixes: every request
+// arrives from one load balancer, whose address the server trusts and which
+// appends its own entry to X-Forwarded-For. At a rate too low for forty visitors
+// to share, each must still get their own bucket — before the fix all forty
+// collapsed onto the load balancer's address and every creation past the first
+// was rejected with 429.
+func Test_CreateRateLimiter_EachVisitorBehindTrustedLoadBalancerCanCreate(t *testing.T) {
+	const lb = "198.51.100.10"
+
+	store := &QuizStore{}
+	questions := []quiz.Question{
+		quiz.NewQuestion("first color?", "red", []string{"blue", "white", "red"}),
+	}
+
+	// One creation per second per address: capacity one, so a single shared
+	// identity gets exactly one visitor through and rejects the other thirty-nine.
+	limiter, err := NewCreateRateLimiter(1, []string{lb})
+	if err != nil {
+		t.Fatalf("NewCreateRateLimiter: %v", err)
+	}
+
+	// The handler resolves the caller address itself for the store's per-address
+	// quiz allowance, so it gets the same trusted-proxy list as the limiter —
+	// exactly what main.go does with the -trusted-proxy flag.
+	handler, err := NewAPIHandler(store, questions,
+		WithCreateRateLimit(limiter),
+		WithTrustedProxies([]string{lb}))
+	if err != nil {
+		t.Fatalf("NewAPIHandler: %v", err)
+	}
+
+	const visitors = 40
+	for i := range visitors {
+		visitor := fmt.Sprintf("203.0.113.%d", i+1)
+
+		request := httptest.NewRequest(http.MethodPost, "/api/quizzes", strings.NewReader(""))
+		request.RemoteAddr = lb + ":443"
+		request.Header.Set("X-Forwarded-For", visitor+", "+lb)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+
+		if response.Code != http.StatusCreated {
+			t.Fatalf("visitor %d: create status = %d, want 201; body %s", i+1, response.Code, response.Body)
+		}
+	}
+
+	if got := len(limiter.buckets); got != visitors {
+		t.Fatalf("limiter tracks %d addresses, want exactly the %d distinct visitors", got, visitors)
 	}
 }

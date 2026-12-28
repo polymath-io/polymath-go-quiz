@@ -97,7 +97,7 @@ The server listens on `:8083`; open <http://localhost:8083/> in a browser. Usefu
 | `-addr` | `:8083` | Address to listen on, a host:port pair; useful for running more than one server side by side |
 | `-questions` | embedded questions | Path to a YAML questions file to load instead of the embedded set |
 | `-create-rate-limit` | 5 | Quiz creations per second per client address; zero or less disables limiting |
-| `-trusted-proxy` | none | Comma-separated IPs or CIDRs whose `X-Forwarded-For` header is honored. Clients can forge that header, so trust it only for a real reverse proxy in front of the app |
+| `-trusted-proxy` | none | Comma-separated IPs or CIDRs of reverse proxies whose `X-Forwarded-For` header is honored. Clients can forge that header, so trust it only for a real reverse proxy in front of the app — and list every hop between client and server, including the load balancer's own address: each listed entry is skipped while the header is scanned from its right end, and the first unlisted entry identifies the visitor for every per-client limit |
 | `-max-sessions` | 1000 | How many open quizzes the store holds at once |
 | `-max-quizzes-per-address` | 10 | How many quizzes one client address may keep in the store at once, finished or not; creating past the cap drops expired ones first, then the oldest finished one to make room (429 only when every stored quiz is unfinished). Raise it where many visitors share an address (NAT, a family behind one router). Zero or less removes the cap |
 | `-max-connections` | 4096 | Cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap |

@@ -61,7 +61,9 @@ type CreateRateLimiter struct {
 
 	// trustedProxies are the reverse proxies whose X-Forwarded-For header may
 	// be believed. Empty means no proxy header is ever trusted, and only the
-	// connection address identifies clients.
+	// connection address identifies clients. Listed entries in that header are
+	// skipped while it is scanned, so a proxy appending its own address does not
+	// stand in for its visitors.
 	trustedProxies []netip.Prefix
 
 	// clock returns the current time; tests replace it to advance time
@@ -214,17 +216,21 @@ func (l *CreateRateLimiter) clientAddress(r *http.Request) string {
 }
 
 // resolveClientAddress returns the identifier a per-client limit keys on: the
-// address of the caller as seen by the server. Behind a trusted proxy it is the
-// last entry of that proxy's X-Forwarded-For; otherwise it is the connection
-// peer address.
+// address of the caller as seen by the server. Behind a trusted proxy the joined
+// X-Forwarded-For list is walked from its right end and the first entry that is
+// not itself a configured trusted proxy identifies the caller; without a header
+// worth trusting it is the connection peer address.
 func resolveClientAddress(r *http.Request, trustedProxies []netip.Prefix) string {
 	peer, peerOK := parsePeerHost(r.RemoteAddr)
 
 	if peerOK && fromTrustedProxy(trustedProxies, peer) {
 		// Only a trusted proxy appends entries an outside client cannot forge,
-		// so its last entry is the most recent hop's view of the caller. If it
-		// sent nothing usable, fall back to the address we can see.
-		if addr := lastXForwardedFor(r.Header.Values("X-Forwarded-For")); addr.IsValid() {
+		// so scan the joined list from its right end — the hop closest to this
+		// server — and believe the first entry that is not a known proxy. That
+		// skips a load balancer appending its own address while still refusing
+		// anything an untrusted client could have injected further left. With
+		// nothing usable left, the connection peer decides.
+		if addr, ok := firstUntrustedXForwardedFor(r.Header.Values("X-Forwarded-For"), trustedProxies); ok {
 			return clientAddressGroup(addr)
 		}
 	}
@@ -272,18 +278,19 @@ func fromTrustedProxy(trustedProxies []netip.Prefix, peer netip.Addr) bool {
 	return false
 }
 
-// lastXForwardedFor returns the address of the last entry of an X-Forwarded-
-// For list carried over one or more header lines, or an invalid address when
-// there is no usable entry. Lines are joined in order and trimmed of empties,
-// because a proxy may split one list across several lines; only the final
-// entry decides. Entries may be bare addresses or addresses with ports, such
-// as "203.0.113.7:443", from which the port is dropped.
+// firstUntrustedXForwardedFor walks an X-Forwarded-For list — joined across one
+// or more header lines, in order — from its right end and returns the address of
+// the first entry that is not one of trustedProxies. Entries may be bare
+// addresses or addresses with ports, such as "203.0.113.7:443", from which the
+// port is dropped; stray empty entries are skipped.
 //
-// Older entries are deliberately not tried when the last one does not parse:
-// everything to its left was appended before this request reached the trusted
-// proxy and may have come straight from a client that forged them. A list
-// without a usable final entry falls back to the connection peer instead.
-func lastXForwardedFor(lines []string) netip.Addr {
+// The walk stops at the first entry that does not parse: everything further left
+// was appended before this request reached the trusted proxy and may have come
+// straight from a client that forged them, so the caller falls back to the
+// connection peer instead of trusting it. A list whose entries are all known
+// proxies — or an empty one — reports false for the same reason: there is no
+// verifiable client left to attribute.
+func firstUntrustedXForwardedFor(lines []string, trustedProxies []netip.Prefix) (netip.Addr, bool) {
 	var joined []string
 
 	for _, line := range lines {
@@ -291,28 +298,39 @@ func lastXForwardedFor(lines []string) netip.Addr {
 			joined = append(joined, line)
 		}
 	}
-	if len(joined) == 0 {
-		return netip.Addr{}
-	}
 
-	var last string
-	for _, entry := range strings.Split(strings.Join(joined, ","), ",") {
-		if entry = strings.TrimSpace(entry); entry != "" {
-			last = entry
+	entries := strings.Split(strings.Join(joined, ","), ",")
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := strings.TrimSpace(entries[i])
+		if entry == "" {
+			continue // a stray comma in the list, not a candidate to believe or reject
 		}
-	}
-	if last == "" {
-		return netip.Addr{}
+
+		addr, ok := parseAddressEntry(entry)
+		if !ok {
+			return netip.Addr{}, false // stop here; nothing further left is trustworthy
+		}
+		if fromTrustedProxy(trustedProxies, addr) {
+			continue // a configured proxy hop stands in for whoever it forwarded
+		}
+
+		return addr, true
 	}
 
-	if addrPort, err := netip.ParseAddrPort(last); err == nil {
-		return addrPort.Addr()
+	return netip.Addr{}, false
+}
+
+// parseAddressEntry accepts a bare address or an address with a port and reports
+// whether either form parsed.
+func parseAddressEntry(entry string) (netip.Addr, bool) {
+	if addrPort, err := netip.ParseAddrPort(entry); err == nil {
+		return addrPort.Addr(), true
 	}
-	if addr, err := netip.ParseAddr(last); err == nil {
-		return addr
+	if addr, err := netip.ParseAddr(entry); err == nil {
+		return addr, true
 	}
 
-	return netip.Addr{}
+	return netip.Addr{}, false
 }
 
 // parsePeerHost splits RemoteAddr into an address, coping with the host:port
