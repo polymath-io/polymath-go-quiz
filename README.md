@@ -120,7 +120,7 @@ go test -fuzz=FuzzSubmitAnswerBody -fuzztime=1m ./internal/web/
 
 ### Browser tests
 
-The Playwright suite under `e2e/` drives the full quiz flow in Chromium: start, answer through to the end, reload mid-quiz, restart, unknown and malformed quiz IDs, and markup in question text shown as inert text. It starts its own server on port 8083 (locally it reuses one that is already listening; CI always starts a fresh one):
+The Playwright suite under `e2e/` drives the full quiz flow in Chromium: start, answer through to the end, reload mid-quiz, restart, unknown and malformed quiz IDs, and markup in question text shown as inert text. Every run starts its own server on a free port chosen for that run, so a server left over from an earlier run — or one you keep running on 8083 for development — cannot interfere with the tests or pollute them with leftover state:
 
 ```bash
 cd e2e
