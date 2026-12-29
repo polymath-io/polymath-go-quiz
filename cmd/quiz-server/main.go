@@ -105,8 +105,9 @@ func run(ctx context.Context, addr string, limiter *web.CreateRateLimiter, quest
 	listener, err := web.LimitConnectionsPerAddress(ln, maxConnections, maxConnectionsPerAddress,
 		strings.Split(trustedProxies, ","))
 	if err != nil {
-		// Don't leave the descriptor open just because wrapping it failed.
-		ln.Close()
+		// Don't leave the descriptor open just because wrapping it failed; a
+		// failure to close is not interesting next to the real error.
+		_ = ln.Close()
 		return fmt.Errorf("limit connections: %w", err)
 	}
 	slog.Info("capped open connections", "global", maxConnections, "per-address", maxConnectionsPerAddress)
