@@ -3,8 +3,13 @@
 Comment `@polyAI-1.reviewer` or `@polyAI-2.reviewer` on a pull request to ask for a
 review. Add text to steer it, e.g. `@polyAI-1.reviewer check the error handling`.
 
-After pushing fixes or replying in the PR's main conversation, mention the same
-reviewer again. It says which of its earlier points are resolved or still open.
+Each finding is a comment on its line of code. Findings that fit no line of the diff are
+in the review's text. A "Proposed fix" is only a suggestion: whoever resolves a finding,
+person or agent, should first confirm that the problem is real.
+
+After pushing fixes or replying to findings, mention the same reviewer again in the PR's
+main conversation (a mention inside a line comment does nothing). It says which of its
+earlier points are resolved or still open.
 
 A reviewer also reads the other reviewers' findings and your replies, and reports only
 what is new or what it disagrees with. For a review that ignores the others, write
