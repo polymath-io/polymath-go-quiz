@@ -74,9 +74,9 @@ Added beyond the original plan:
 
 1. ~~Add `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` to the API's JSON responses, so a shared proxy cannot keep a copy of a quiz state.~~
 2. Keep responses small, or document the risk: a slow client that never reads a response larger than the OS network buffers holds a server goroutine until `WriteTimeout` (10 s). Check this once the YAML file can make the question list long.
-3. Add an automated browser test (Playwright) that runs the full quiz flow in CI: start, answer, finish, reload, restart, unknown and malformed quiz IDs, and markup in a prompt shown as text.
+3. ~~Add an automated browser test (Playwright) that runs the full quiz flow in CI: start, answer, finish, reload, restart, unknown and malformed quiz IDs, and markup in a prompt shown as text.~~ (See “Browser tests” below; runs in CI’s `browser` job.)
 4. ~~Add fuzz tests (`go test -fuzz`) for request bodies, quiz IDs, and the YAML questions loader.~~ (Three targets; their seed inputs run with plain `go test`.)
-5. Run `golangci-lint` in CI, pinned to a version like the other CI tools.
+5. ~~Run `golangci-lint` in CI, pinned to a version like the other CI tools.~~ (Done with v2.16.0, pinned by commit hash like the other tools; rules live in `.golangci.yml`.)
 6. ~~Add a "how to run" section to the README: start the server, open the page, regenerate the API code, and run the tests and the load test.~~ (See below.)
 7. ~~Add diagrams to the README as Mermaid blocks, which GitHub renders and which stay editable as text: the request flow (browser, page script, JSON API, validation, quiz store), the quiz lifecycle (start, answer, done, restart, expiry), the code generation pipeline (TypeSpec to OpenAPI to oapi-codegen), and the CI workflow.~~ (See below.)
 
@@ -94,9 +94,10 @@ The server listens on `:8083`; open <http://localhost:8083/> in a browser. Usefu
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
+| `-addr` | `:8083` | Address to listen on, a host:port pair; useful for running more than one server side by side |
 | `-questions` | embedded questions | Path to a YAML questions file to load instead of the embedded set |
 | `-create-rate-limit` | 5 | Quiz creations per second per client address; zero or less disables limiting |
-| `-trusted-proxy` | none | Comma-separated IPs or CIDRs whose `X-Forwarded-For` header is honored. Clients can forge that header, so trust it only for a real reverse proxy in front of the app |
+| `-trusted-proxy` | none | Comma-separated IPs or CIDRs of reverse proxies whose `X-Forwarded-For` header is honored. Clients can forge that header, so trust it only for a real reverse proxy in front of the app — and list every hop between client and server, including the load balancer's own address: each listed entry is skipped while the header is scanned from its right end, and the first unlisted entry identifies the visitor for every per-client limit |
 | `-max-sessions` | 1000 | How many open quizzes the store holds at once |
 | `-max-quizzes-per-address` | 10 | How many quizzes one client address may keep in the store at once, finished or not; creating past the cap drops expired ones first, then the oldest finished one to make room (429 only when every stored quiz is unfinished). Raise it where many visitors share an address (NAT, a family behind one router). Zero or less removes the cap |
 | `-max-connections` | 4096 | Cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap |
@@ -115,6 +116,17 @@ Fuzz targets do not run continuously; plain `go test` only exercises their seed 
 go test -fuzz=FuzzParseQuestions   -fuzztime=1m ./internal/quiz/
 go test -fuzz=FuzzAPIQuizPath      -fuzztime=1m ./internal/web/
 go test -fuzz=FuzzSubmitAnswerBody -fuzztime=1m ./internal/web/
+```
+
+### Browser tests
+
+The Playwright suite under `e2e/` drives the full quiz flow in Chromium: start, answer through to the end, reload mid-quiz, restart, unknown and malformed quiz IDs, and markup in question text shown as inert text. Every run starts its own server on a free port chosen for that run, so a server left over from an earlier run — or one you keep running on 8083 for development — cannot interfere with the tests or pollute them with leftover state:
+
+```bash
+cd e2e
+npm ci                        # once; needs Node.js; exact versions from the committed lock file
+npx playwright install chromium # once; downloads the browser (~150 MB)
+npx playwright test            # or: npm test
 ```
 
 ### Load test
@@ -191,15 +203,19 @@ flowchart LR
 
 ### CI workflow
 
-Three independent jobs run on every push to `main` or `dev` and on every pull request; none depends on another. Each job checks out the code and installs Go from `go.mod`. Actions are pinned to commit SHAs, and each job asks for read-only repository permissions only.
+Five independent jobs run on every push to `main` or `dev` and on every pull request; none depends on another. Each job checks out the code and installs Go from `go.mod`; the generate and browser jobs also set up Node.js. Actions are pinned to commit SHAs, tools are pinned to the commits behind their release tags, and each job asks for read-only repository permissions only.
 
 ```mermaid
 flowchart LR
     Trigger["Push to main or dev,<br/>or a pull request"] --> test
+    Trigger --> lint
+    Trigger --> browser
     Trigger --> govulncheck
     Trigger --> generate
 
     test --> checkTest["gofmt check, go vet,<br/>go test -race ./..."]
+    lint --> checkLint["golangci-lint, pinned to v2.16.0 by commit:<br/>standard linter set plus six additions (see .golangci.yml)"]
+    browser --> checkBrowser["Playwright on Chromium, driven by the e2e suite:<br/>full quiz flow incl. unknown IDs and inert markup"]
     govulncheck --> checkVuln["govulncheck, pinned to v1.11.0 by commit:<br/>fails on any reachable known vulnerability"]
     generate --> checkGen["npm install, go generate ./...,<br/>fails if the generated files changed"]
 ```

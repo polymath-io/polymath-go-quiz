@@ -94,9 +94,9 @@ func newAPIValidator() (func(http.Handler) http.Handler, error) {
 				Options:    &openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc},
 			}
 			if err := openapi3filter.ValidateRequest(r.Context(), input); err != nil {
-				status, message := classifyValidationError(err)
+				message := classifyValidationError(err)
 				logValidationError(r.Method, route.Path, message, err)
-				writeAPIError(w, status, message)
+				writeAPIError(w, http.StatusBadRequest, message)
 				return
 			}
 
@@ -200,21 +200,21 @@ func acceptsContentType(body *openapi3.RequestBody, r *http.Request) bool {
 	return ok
 }
 
-// classifyValidationError maps a validation failure to a status and a fixed
-// message for the part of the request that failed.
-func classifyValidationError(err error) (int, string) {
+// classifyValidationError returns the fixed message for the part of the
+// request that failed validation; every failure it can see is a 400.
+func classifyValidationError(err error) string {
 	var requestErr *openapi3filter.RequestError
 	if errors.As(err, &requestErr) {
 		switch {
 		case requestErr.Parameter != nil && requestErr.Parameter.Name == "quizId":
-			return http.StatusBadRequest, "invalid quiz ID"
+			return "invalid quiz ID"
 		case requestErr.Parameter != nil:
-			return http.StatusBadRequest, "invalid request parameter"
+			return "invalid request parameter"
 		case requestErr.RequestBody != nil:
-			return http.StatusBadRequest, "invalid request body"
+			return "invalid request body"
 		}
 	}
-	return http.StatusBadRequest, "invalid request"
+	return "invalid request"
 }
 
 // logValidationError logs the route template, never the raw path, so a quiz

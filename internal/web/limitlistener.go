@@ -134,7 +134,7 @@ func (l *limitedListener) Accept() (net.Conn, error) {
 			if !l.perAddress.acquire(key) {
 				// Past this address's allowance: drop it and keep serving. The
 				// global token goes back for the next connection accepted.
-				conn.Close()
+				_ = conn.Close() // past the allowance; dropping it is the point
 				release()
 				continue
 			}

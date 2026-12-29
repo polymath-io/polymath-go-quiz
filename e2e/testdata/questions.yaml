@@ -1,0 +1,18 @@
+# Questions for the markup-injection browser test. The prompt and one option
+# carry HTML that would take effect on a lax page trusting server strings; the
+# page builds its DOM with createElement/textContent only, so all of it must
+# appear as literal text instead. Two caveats shape what this data can prove:
+# browsers never run scripts inserted through innerHTML, and this app's strict
+# CSP (default-src 'none', no script-src-attr) blocks inline handlers no matter
+# how the markup was inserted — so the onerror image is a tripwire for any
+# future policy relaxation, while the element-count checks in markup.spec.js
+# are what catch an innerHTML regression today.
+
+questions:
+  - prompt: '<b>bold</b> <script>window.pwned = 1;</script> <img src="broken.png" onerror="window.pwned = 1;"> which tag wins?'
+    answer: "yes"
+    options: ["yes", "<i>italic</i>", "no"]
+
+  - prompt: "plain second question?"
+    answer: "b"
+    options: ["a", "b"]

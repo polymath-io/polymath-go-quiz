@@ -239,7 +239,7 @@ func Test_CallTreatsDeadlineCutMidBodyAsNotAFailure(t *testing.T) {
 	close(release)
 	server.Close()
 
-	if report := client.stats.report(1); report.ErrorCount != 0 {
+	if report := client.stats.report(); report.ErrorCount != 0 {
 		t.Fatalf("deadline-cut body read recorded %d errors (%v), want none", report.ErrorCount, report.ErrorSamples)
 	}
 }

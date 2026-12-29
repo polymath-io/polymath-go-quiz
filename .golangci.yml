@@ -1,0 +1,30 @@
+# golangci-lint configuration (schema version 2, matching the pinned v2.x
+# binary used in CI). The linter runs on every push and pull request.
+
+version: "2"
+
+linters:
+  # Everything from the standard set, plus a few cheap, high-value checks.
+  default: standard
+  enable:
+    - copyloopvar   # captures loop variables in goroutines/closures by value (Go 1.22+)
+    - misspell      # common misspellings in comments and strings
+    - nakedret      # bare returns in long functions obscure what is returned
+    - prealloc      # suggests slices sized at their known final length
+    - unconvert     # unnecessary type conversions
+    - unparam       # parameters whose value never changes
+  exclusions:
+    rules:
+      # Test cleanup deliberately ignores the errors of Close/Serve/shutdown:
+      # they describe a torn-down fixture, not an asserted behaviour. prealloc
+      # is suggestion-grade noise for slices built from map iteration or
+      # loop-dependent counts inside tests.
+      - linters: [errcheck, prealloc]
+        path: _test\.go$
+
+formatters:
+  enable:
+    - gofmt
+
+run:
+  timeout: 5m
