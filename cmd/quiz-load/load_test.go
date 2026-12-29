@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"quiz.com/internal/api"
 	"quiz.com/internal/quiz"
 	"quiz.com/internal/web"
 )
@@ -201,6 +203,44 @@ func Test_RunLoadReusesConnections(t *testing.T) {
 	got := int(accepted.Load())
 	if got > 2*users+32 {
 		t.Fatalf("%d TCP connections accepted for %d requests — connections are not being reused (want at most ~%d)", got, report.Requests, 2*users+32)
+	}
+}
+
+// Test_CallTreatsDeadlineCutMidBodyAsNotAFailure reproduces the gap polyAI-1
+// flagged: a deadline that hits after response headers arrive but before the
+// body finishes reading surfaces from io.ReadAll, not from client.Do. The call
+// must return the context error and record no failure, so a normal shutdown of
+// a run does not report RESULT: FAIL for in-flight requests.
+func Test_CallTreatsDeadlineCutMidBodyAsNotAFailure(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A complete body, flushed and then left un-terminated: the client's
+		// ReadAll waits for EOF that never comes until release.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"x","phase":"InProgress"}`))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-release
+	}))
+
+	client := newAPIClient(server.URL, 1, &stats{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err := client.call(ctx, "cut", http.MethodGet, "/quiz/x", nil, func(api.QuizState) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("call() error = %v, want context.DeadlineExceeded", err)
+	}
+
+	// Let the handler finish before Close waits for outstanding requests.
+	close(release)
+	server.Close()
+
+	if report := client.stats.report(1); report.ErrorCount != 0 {
+		t.Fatalf("deadline-cut body read recorded %d errors (%v), want none", report.ErrorCount, report.ErrorSamples)
 	}
 }
 
