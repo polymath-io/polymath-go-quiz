@@ -120,6 +120,12 @@ func parseTrustedProxy(entry string) (netip.Prefix, error) {
 		return netip.Prefix{}, err
 	}
 
+	// A configured IPv4-mapped address counts as the plain IPv4 client it
+	// carries, matching how parsePeerHost normalizes peers.
+	if addr.Is4In6() {
+		addr = addr.Unmap()
+	}
+
 	bits := 32
 	if addr.Is6() {
 		bits = 128
@@ -298,7 +304,10 @@ func lastXForwardedFor(lines []string) netip.Addr {
 }
 
 // parsePeerHost splits RemoteAddr into an address, coping with the host:port
-// form net/http always sets and with IPv6 brackets.
+// form net/http always sets, with IPv6 brackets, and with the two normalizations
+// every per-client check needs: a zone ID is dropped (it names an interface,
+// not a visitor), and an IPv4-mapped address becomes the plain IPv4 client it
+// carries.
 func parsePeerHost(remoteAddr string) (netip.Addr, bool) {
 	if remoteAddr == "" {
 		return netip.Addr{}, false
@@ -309,9 +318,22 @@ func parsePeerHost(remoteAddr string) (netip.Addr, bool) {
 		host = remoteAddr
 	}
 
+	// A link-local address may carry a zone ID ([fe80::1%eth0]), which
+	// netip.ParseAddr rejects. The interface is irrelevant to which visitor
+	// this is, so drop it before parsing rather than failing the whole peer.
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
+	}
+
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
 		return netip.Addr{}, false
+	}
+
+	// Normalize the representation so trusted-proxy matching and per-client
+	// keys see one address per visitor instead of a mapped twin.
+	if addr.Is4In6() {
+		addr = addr.Unmap()
 	}
 
 	return addr, true

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -278,6 +279,86 @@ func Test_CreateRateLimiter_ClientAddressJoinsHeaderLines(t *testing.T) {
 				t.Errorf("clientAddress() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func Test_ParsePeerHost(t *testing.T) {
+	tests := map[string]struct {
+		remoteAddr string
+		want       string // empty means "not ok"
+	}{
+		"ipv4 with port":   {remoteAddr: "192.0.2.10:54321", want: "192.0.2.10"},
+		"ipv6 with port":   {remoteAddr: "[2001:db8::1]:443", want: "2001:db8::1"},
+		"zoned link-local": {remoteAddr: "[fe80::1%eth0]:54321", want: "fe80::1"},
+		"ipv4-mapped":      {remoteAddr: "[::ffff:192.0.2.10]:54321", want: "192.0.2.10"},
+		"empty":            {remoteAddr: "", want: ""},
+		"no address in it": {remoteAddr: "not an address", want: ""},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			addr, ok := parsePeerHost(tc.remoteAddr)
+			if tc.want == "" {
+				if ok {
+					t.Errorf("parsePeerHost(%q) = (%v, true), want ok false", tc.remoteAddr, addr)
+				}
+				return
+			}
+			if !ok {
+				t.Fatalf("parsePeerHost(%q) should parse", tc.remoteAddr)
+			}
+			if got := addr.String(); got != tc.want {
+				t.Errorf("parsePeerHost(%q) = %v, want %v", tc.remoteAddr, got, tc.want)
+			}
+		})
+	}
+}
+
+// A trusted proxy whose peer arrives in an IPv4-mapped form must still match a
+// plain IPv4 configured entry and get its X-Forwarded-For honored, exactly as
+// it does when the peer is plain IPv4.
+func Test_ResolveClientAddress_TrustedProxyNormalizesMappedPeer(t *testing.T) {
+	limiter, err := NewCreateRateLimiter(1, []string{"203.0.113.0/24"})
+	if err != nil {
+		t.Fatalf("NewCreateRateLimiter: %v", err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/quizzes", nil)
+	request.RemoteAddr = "[::ffff:203.0.113.10]:54321"
+
+	// Trusted with no X-Forwarded-For: the key is the unmapped peer, not the
+	// mapped representation and not a fallback to the raw RemoteAddr.
+	if got := limiter.clientAddress(request); got != "203.0.113.10" {
+		t.Errorf("clientAddress() = %q, want \"203.0.113.10\"", got)
+	}
+
+	// Trusted with an X-Forwarded-For: the proxy's view of the caller wins.
+	request.Header.Set("X-Forwarded-For", "198.51.100.7")
+	if got := limiter.clientAddress(request); got != "198.51.100.7" {
+		t.Errorf("clientAddress() = %q, want \"198.51.100.7\"", got)
+	}
+}
+
+// A link-local IPv6 peer carries a zone ID that netip.ParseAddr rejects; the
+// peer must still be grouped by its /64 instead of falling back to raw strings
+// (which would give every source port its own bucket).
+func Test_ResolveClientAddress_ZonedLinkLocalPeerIsGrouped(t *testing.T) {
+	limiter, err := NewCreateRateLimiter(1, nil)
+	if err != nil {
+		t.Fatalf("NewCreateRateLimiter: %v", err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/quizzes", nil)
+	request.RemoteAddr = "[fe80::1%eth0]:54321"
+
+	got := limiter.clientAddress(request)
+	if got == request.RemoteAddr {
+		t.Errorf("clientAddress() returned the raw RemoteAddr %q; zoned peers must be grouped", got)
+	}
+
+	want := clientAddressGroup(netip.MustParseAddr("fe80::1"))
+	if got != want {
+		t.Errorf("clientAddress() = %q, want %q", got, want)
 	}
 }
 
