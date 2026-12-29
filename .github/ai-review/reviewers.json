@@ -3,7 +3,7 @@
     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
     "model": "gemini-4-hydrogen",
     "backups": ["gemini-3.6-flash"],
-    "patient": true,
+    "backup_after": 120,
     "key_secret": "GEMINI_API_KEY"
   },
   "polyAI-2": {

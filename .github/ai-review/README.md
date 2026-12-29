@@ -8,8 +8,9 @@ in the review's text. A "Proposed fix" is only a suggestion: whoever resolves a 
 person or agent, should first confirm that the problem is real.
 
 After pushing fixes or replying to findings, mention the same reviewer again in the PR's
-main conversation (a mention inside a line comment does nothing). It says which of its
-earlier points are resolved or still open.
+main conversation (a mention inside a line comment does nothing). It replies "Resolved" or
+"Still open" under each of its line comments; closing the threads is up to you. The review's
+last line counts what is open. "No open points" covers only that reviewer's own points.
 
 A reviewer also reads the other reviewers' findings and your replies, and reports only
 what is new or what it disagrees with. For a review that ignores the others, write
@@ -22,12 +23,12 @@ same time, so they don't see each other's review.
 | `polyAI-2` | GLM 5.3, then Nemotron 3.5 Super (OpenRouter) | `OPENROUTER_API_KEY` |
 
 Free models are often busy. A reviewer then uses its backup model, and the review's
-heading names the model that wrote it. `"patient": true` keeps trying the first model
-for up to `timeout` seconds (default 600) before that.
+heading names the model that wrote it. `backup_after` is how many seconds the first model
+gets in total, with retries while it is busy. Out of quota (429), it is skipped at once.
 
 To add a model, add an entry to `reviewers.json` with `base_url`, `model` and
 `key_secret`. Any OpenAI-style `/chat/completions` server works. Optional fields:
-`backups`, `patient`, `instructions`, `max_diff_chars`, `max_parts`, `timeout`, `extra`.
+`backups`, `backup_after`, `instructions`, `max_diff_chars`, `max_parts`, `timeout`, `extra`.
 
 Only the repo's owner, members and collaborators can trigger a review. The workflow
 reads the diff through the API and never runs the PR's code. It only works once it is

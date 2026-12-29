@@ -22,6 +22,9 @@ SYSTEM = (
     "LINE is one numbered line from the diff. For removed code use the nearest numbered line."
 )
 FINDING = re.compile(r"(?m)^[\s#*`>-]*FINDING\b[\s:*`]*(\S.*?):(\d+)(?:-\d+)?[\s*`:]*$")
+POINT = re.compile(r"(?m)^[\s#*`>-]*POINT\s+P?(\d+)\b(?:\s*\([^)\n]*\))?[\s:*`.-]*"
+                   r"((?i:resolved|still open))\b[\s:*`.-]*")
+VERDICT = re.compile(r"\*\*(\S+): (Resolved|Still open)\*\*")
 FIX_LABEL = re.compile(r"(?im)(^[\s*_>-]*|[.!?]\s+\**)(?:(?:suggested|recommended|possible) )?fix(\**:)")
 CAUTION = ("_These findings can be wrong. Confirm each problem in the code before changing "
            "anything. A proposed fix is only one option._")
@@ -157,19 +160,26 @@ def pages(path):
 
 
 def history(name, number, independent):
-    """Earlier reviews and the maintainers' replies, as instructions for the model, or ''."""
+    """What happened on this PR before: (text for the model, reviewed before?, own points).
+
+    A point is a line comment by this reviewer that it has not called Resolved, or that
+    a maintainer answered after that.
+    """
     entries, reviewer_of = [], {}  # (time, reviewer or None, place, text)
 
-    def add(c, reviewer, place="", when="created_at"):
-        trusted = c["author_association"] in ("OWNER", "MEMBER", "COLLABORATOR")
-        if trusted or reviewer:
-            entries.append((c.get(when) or "", reviewer, place, c["body"] or ""))
+    def trusted(c):
+        return c["author_association"] in ("OWNER", "MEMBER", "COLLABORATOR")
+
+    def from_bot(c):
+        return trusted(c) or (c["user"] or {}).get("login") == "github-actions[bot]"
 
     def heading(c):
         found = re.match(r"### (\S+) review \(", c["body"] or "")
-        trusted = c["author_association"] in ("OWNER", "MEMBER", "COLLABORATOR")
-        bot = (c["user"] or {}).get("login") == "github-actions[bot]"
-        return found[1] if found and (trusted or bot) else None
+        return found[1] if found and from_bot(c) else None
+
+    def add(c, reviewer, place="", when="created_at"):
+        if trusted(c) or reviewer:
+            entries.append((c.get(when) or "", reviewer, place, c["body"] or ""))
 
     for c in pages(f"issues/{number}/comments"):
         add(c, heading(c))
@@ -177,17 +187,36 @@ def history(name, number, independent):
         reviewer_of[c["id"]] = heading(c)
         if c["body"]:
             add(c, heading(c), when="submitted_at")
-    findings = {}
+    threads = {}
     for c in pages(f"pulls/{number}/comments"):
-        place = f"{c['path']}:{c.get('line') or c.get('original_line')}"
-        author = reviewer_of.get(c.get("pull_request_review_id"))
-        findings[c["id"]] = author
-        answered = findings.get(c.get("in_reply_to_id"))
-        if independent and answered and answered != name:
-            continue  # a reply to a finding this reviewer must not see
-        add(c, author, place)
+        threads.setdefault(c.get("in_reply_to_id") or c["id"], []).append(c)
+    points = []
+    for first, *replies in threads.values():
+        line = first.get("line") or first.get("original_line")
+        place = f"{first['path']}:{line}"
+        author = reviewer_of.get(first.get("pull_request_review_id"))
+        if independent and author and author != name:
+            continue
+        talk, settled = [], False
+        for c in replies:
+            verdict = VERDICT.match(c["body"] or "") if from_bot(c) else None
+            if verdict and verdict[1] == name:
+                settled = verdict[2] == "Resolved"
+            elif verdict or trusted(c):
+                settled = False
+            else:
+                continue
+            talk.append((c, verdict[1] if verdict else None))
+        if author == name and not settled:
+            text = "".join(f"\n[{who or 'maintainer'} replied]\n{c['body']}" for c, who in talk)
+            points.append({"id": first["id"], "path": first["path"], "place": place,
+                           "text": (first["body"] or "")[:3000] + text[-3000:]})
+            continue
+        add(first, author, place)
+        for c, who in talk:
+            add(c, who, place)
 
-    lines, own, others = [], False, False
+    lines, own, others = [], bool(points), False
     for _, reviewer, place, body in sorted(entries, key=lambda e: e[0]):
         where = f" on {place}" if place else ""
         if reviewer == name:
@@ -200,20 +229,34 @@ def history(name, number, independent):
             lines.append(f"[maintainer{where}]\n{body}")
     text = ""
     if own:
-        text += ("You reviewed this PR before. In the summary, use the new diff and the replies "
-                 "to say for each point you raised whether it is Resolved or Still open, and "
-                 "why. Accept a reply that explains a point well. If nothing is open, end the "
-                 "summary with: No open points. Write FINDING blocks for new real problems "
-                 "only.\n")
+        text += ("You reviewed this PR before. Some of your earlier points are listed below "
+                 "with a number. Judge each of those with the new diff and the replies, and "
+                 "accept a reply that explains a point well. Write one block for each:\n"
+                 "POINT number: Resolved (or: Still open)\nWhy.\n"
+                 "Your earlier reviews can also hold points without a number. If such a point "
+                 "is still open and its file is in this diff part, write a FINDING block for "
+                 "it that starts with \"Still open:\". Write other FINDING blocks for new real "
+                 "problems only, never for a numbered point.\n")
     if others:
         text += ("Another reviewer has also reviewed this PR and may be wrong. First look for "
                  "problems in the diff yourself. Then compare with the other reviews and the "
                  "replies. Write FINDING blocks only for problems they missed. In the summary, "
                  "say which findings or replies you disagree with and why, and name the "
                  "findings you agree with in one line.\n")
-    if text:
+    if lines:
         text += "Conversation so far:\n" + "\n\n".join(lines)[-20000:] + "\n\n"
-    return text
+    return text, own, points
+
+
+def share(points, parts):
+    """Give each part of the diff the numbered points on its files; part 1 gets the rest."""
+    out = [[] for _ in parts]
+    for n, point in enumerate(points if parts else [], 1):
+        path = point["path"]
+        home = next((i for i, part in enumerate(parts)
+                     if f"\n+++ b/{path}" in part or f" b/{path} (continued)\n" in part), 0)
+        out[home].append(n)
+    return out
 
 
 class ModelError(Exception):
@@ -270,13 +313,16 @@ def call(cfg, model, prompt, timeout):
 
 
 def ask(cfg, models, prompt):
-    """Return (answer, model). Each model gets at most `timeout` seconds in total.
+    """Return (answer, model). The last model gets `timeout` seconds in total.
 
-    A busy model is retried only if it is the last one or the reviewer is "patient".
+    The others get `backup_after` seconds, with retries while they are busy. Without that
+    setting they get one try. An error about quota (429) moves on at once.
     """
-    limit = cfg.get("timeout", 600)
     for model in models:
-        keep_trying = model == models[-1] or cfg.get("patient", False)
+        last = model == models[-1]
+        limit = cfg.get("timeout", 600)
+        if not last:
+            limit = min(limit, cfg.get("backup_after", limit))
         start, wait = time.monotonic(), 20
         while True:
             used = time.monotonic() - start
@@ -284,11 +330,13 @@ def ask(cfg, models, prompt):
                 return call(cfg, model, prompt, max(limit - used, 1)), model
             except ModelError as e:
                 error = ModelError(f"{model}: {e}", e.action)
+                quota = getattr(e.__cause__, "code", None) == 429
             print(error, file=sys.stderr, flush=True)
             if error.action == "stop":
                 raise error
             used = time.monotonic() - start
-            if error.action == "next" or not keep_trying or used + wait + 30 > limit:
+            retry = last or ("backup_after" in cfg and not quota)
+            if error.action == "next" or not retry or used + wait + 30 > limit:
                 break
             time.sleep(wait)
             wait = min(wait * 2, 120)
@@ -296,15 +344,50 @@ def ask(cfg, models, prompt):
 
 
 def parse(answer):
-    """Split a model's answer into its summary and [(path, line, text)]."""
-    parts = FINDING.split(answer)
-    found = zip(parts[1::3], parts[2::3], parts[3::3])
-    return parts[0].strip(), [(p.strip("`* "), int(n), t.strip()) for p, n, t in found]
+    """Split an answer into its summary, [(path, line, text)] and {point: (verdict, why)}."""
+    marks = sorted([*FINDING.finditer(answer), *POINT.finditer(answer)], key=lambda m: m.start())
+    ends = [m.start() for m in marks[1:]] + [len(answer)]
+    findings, verdicts = [], {}
+    for m, end in zip(marks, ends):
+        text = answer[m.end():end].strip()
+        if m.re is POINT:
+            verdicts[int(m[1])] = (m[2].capitalize(), text)
+        else:
+            findings.append((m[1].strip("`* "), int(m[2]), text))
+    return answer[:marks[0].start() if marks else None].strip(), findings, verdicts
 
 
 def tidy(text):
     """Label fixes as proposals, and break up @words so nobody is notified."""
     return re.sub(r"@(?=\w)", "@\u200b", FIX_LABEL.sub(r"\1Proposed fix\2", text))
+
+
+def answer_points(number, name, points, verdicts):
+    """Reply under each earlier line comment. Return what could not be posted there."""
+    failed = []
+    for n, (verdict, why) in sorted(verdicts.items()):
+        point = points[n - 1]
+        try:
+            github(f"pulls/{number}/comments/{point['id']}/replies",
+                   {"body": clip(f"**{name}: {verdict}**\n\n{tidy(why)}")})
+        except urllib.error.HTTPError as e:
+            print(f"No reply on {point['place']}:", reason(e), file=sys.stderr)
+            failed.append(f"**{point['place']}: {verdict}**\n{why}")
+    return failed
+
+
+def status(points, verdicts, findings, summary, complete):
+    """The closing line of a repeat review, counted here because models get it wrong."""
+    still = sum(v == "Still open" for v, _ in verdicts.values())
+    missed = [p["place"] for n, p in enumerate(points, 1) if n not in verdicts]
+    if still or findings or missed:
+        text = f"**Open points: {still} still open, {len(findings)} in new comments.**"
+        return text + (f" Not judged this time: {', '.join(missed)}." if missed else "")
+    if not complete:
+        return "**No open points in the parts that were reviewed.**"
+    if re.search(r"still open", summary, re.I):
+        return "**Check the text above: it mentions points that may still be open.**"
+    return "**No open points.**"
 
 
 def post_review(number, sha, title, name, summary, findings, valid):
@@ -354,29 +437,38 @@ def run_review(name, cfg, number, request_text):
         diff, valid = number_lines(diff)
         parts = chunks(diff, cfg.get("max_diff_chars", 100000))
         limit = cfg.get("max_parts", 8)
-        past = history(name, number, independent)
+        past, again, points = history(name, number, independent)
+        mine, verdicts = share(points, parts[:limit]), {}
         answers, findings, writers, done, start = [], [], [], 0, time.monotonic()
         models = [cfg["model"], *cfg.get("backups", [])]
         for i, part in enumerate(parts[:limit], 1):
             if time.monotonic() - start > 1800:
                 break  # leave time to post before the job's own limit
+            numbered = "\n\n".join(f"[point {n}, on {p['place']}]\n{p['text']}"
+                                   for n, p in enumerate(points, 1) if n in mine[i - 1])
+            if numbered:
+                numbered = f"Your earlier points to judge now:\n{numbered}\n\n"
             prompt = (f"Title: {pr['title']}\n"
                       f"Description: {(pr['body'] or '')[:4000]}\n"
                       f"Request from the maintainer: {asked or 'review this PR'}\n"
-                      f"{past}Diff part {i} of {len(parts)}:\n\n{part}")
+                      f"{past}{numbered}Diff part {i} of {len(parts)}:\n\n{part}")
             answer, model = ask(cfg, models, prompt)
-            # Start the next part with the model that worked.
-            models.remove(model)
-            models.insert(0, model)
+            models = models[models.index(model):]  # the ones before it were busy
             if model not in writers:
                 writers.append(model)
             done = i
-            summary, found = parse(answer)
+            summary, found, judged = parse(answer)
             findings += found
-            summary = summary or f"{len(found)} finding(s)."
+            verdicts.update({n: v for n, v in judged.items() if n in mine[i - 1]})
+            summary = re.sub(r"[*_]*\bno open points\b[.*_]*", "", summary, flags=re.I).strip()
+            summary = summary or f"{len(found)} new finding(s)."
             answers.append(f"#### Part {i}\n{summary}" if len(parts) > 1 else summary)
         if done < len(parts):
             answers.append(f"_Only {done} of {len(parts)} parts were reviewed._")
+        answers += answer_points(number, name, points, verdicts)
+        if again and done:
+            answers.append(status(points, verdicts, findings, "\n".join(answers),
+                                  done == len(parts)))
         sha = pr["head"]["sha"]
         title = f"### {name} review ({' + '.join(writers)}, commit {sha[:7]})"
         post_review(number, sha, title, name, "\n\n".join(answers) or "The diff is empty.",
