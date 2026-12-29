@@ -1,0 +1,15 @@
+{
+  "polyAI-1": {
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "model": "gemini-4-hydrogen",
+    "backups": ["gemini-3.6-flash"],
+    "patient": true,
+    "key_secret": "GEMINI_API_KEY"
+  },
+  "polyAI-2": {
+    "base_url": "https://openrouter.ai/api/v1",
+    "model": "z-ai/glm-5.3:free",
+    "backups": ["nvidia/nemotron-3.5-super-vl:free"],
+    "key_secret": "OPENROUTER_API_KEY"
+  }
+}
