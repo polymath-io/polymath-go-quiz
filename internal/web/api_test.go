@@ -287,7 +287,17 @@ func Test_APIErrorsHideInternalDetails(t *testing.T) {
 }
 
 func apiRequest(handler http.Handler, method, target, body string) *httptest.ResponseRecorder {
+	return apiRequestFrom(handler, method, target, body, "")
+}
+
+// apiRequestFrom is apiRequest with an explicit RemoteAddr: empty leaves the
+// httptest default, and a value replaces it so tests can vary the source of
+// a request. The per-client-address behaviour keys on this.
+func apiRequestFrom(handler http.Handler, method, target, body, remoteAddr string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, target, strings.NewReader(body))
+	if remoteAddr != "" {
+		request.RemoteAddr = remoteAddr
+	}
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -298,7 +308,12 @@ func apiRequest(handler http.Handler, method, target, body string) *httptest.Res
 
 func createAPIQuiz(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	response := apiRequest(handler, http.MethodPost, "/api/quizzes", "")
+	return createAPIQuizFrom(t, handler, "")
+}
+
+func createAPIQuizFrom(t *testing.T, handler http.Handler, remoteAddr string) string {
+	t.Helper()
+	response := apiRequestFrom(handler, http.MethodPost, "/api/quizzes", "", remoteAddr)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want %d; body %s", response.Code, http.StatusCreated, response.Body)
 	}
@@ -393,9 +408,9 @@ func assertAPIError(t *testing.T, response *httptest.ResponseRecorder, wantStatu
 	return body.Message
 }
 
-func newTestAPIHandler(t *testing.T, store *QuizStore, questions []quiz.Question) http.Handler {
+func newTestAPIHandler(t *testing.T, store *QuizStore, questions []quiz.Question, opts ...APIOption) http.Handler {
 	t.Helper()
-	handler, err := NewAPIHandler(store, questions)
+	handler, err := NewAPIHandler(store, questions, opts...)
 	if err != nil {
 		t.Fatalf("NewAPIHandler: %v", err)
 	}
@@ -439,4 +454,108 @@ func Test_ToQuizStateRejectsOutOfRangeQuestion(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Test_APICreateQuizCapsOpenQuizzesPerAddress checks that one client address
+// cannot hold more open quizzes than MaxPerAddress allows, even when the store
+// as a whole has room: past the cap the create is rejected with 429 and a
+// fixed message, while another address is unaffected.
+func Test_APICreateQuizCapsOpenQuizzesPerAddress(t *testing.T) {
+	const perAddress = 3
+
+	store := &QuizStore{MaxSessions: 50, MaxPerAddress: perAddress}
+	handler := newTestAPIHandler(t, store, apiTestQuestions)
+
+	for range perAddress {
+		id := createAPIQuizFrom(t, handler, "192.0.2.1:54321")
+		assertState(t, getAPIQuiz(t, handler, id), initialState)
+	}
+
+	// Past the cap from that address, even with store room left: 429, fixed
+	// message, and no quiz ID leaking into it.
+	response := apiRequestFrom(handler, http.MethodPost, "/api/quizzes", "", "192.0.2.1:54321")
+	assertAPIError(t, response, http.StatusTooManyRequests)
+
+	// A different address still gets a fresh quiz.
+	id := createAPIQuizFrom(t, handler, "198.51.100.7:54321")
+	if id == "" {
+		t.Fatal("create from a different address returned no ID")
+	}
+}
+
+// Test_APIFinishedQuizzesHoldSlotsAndOldestFinishedIsDropped pins the
+// end-to-end rule for the per-address allowance: every quiz an address holds in
+// the store counts against its allowance, finished or not, and a creation past
+// the cap makes room by dropping the address's oldest finished quiz. A visitor
+// who has finished everything can always start another one — but a restarted
+// (unfinished) quiz is never dropped, so when nothing is droppable the create
+// is refused with 429 instead.
+func Test_APIFinishedQuizzesHoldSlotsAndOldestFinishedIsDropped(t *testing.T) {
+	store := &QuizStore{MaxPerAddress: 2}
+	handler := newTestAPIHandler(t, store, apiTestQuestions)
+	const addr = "198.51.100.7:54321"
+
+	first := createAPIQuizFrom(t, handler, addr)
+	second := createAPIQuizFrom(t, handler, addr)
+
+	// Both slots are held by unfinished quizzes: the third creation from this
+	// address is refused with a fixed message that does not hint at restarting.
+	refused := apiRequestFrom(handler, http.MethodPost, "/api/quizzes", "", addr)
+	message := assertAPIError(t, refused, http.StatusTooManyRequests)
+	if strings.Contains(message, "restart") {
+		t.Errorf("429 message suggests restarting frees a slot, which it does not: %q", message)
+	}
+
+	// Answer the first quiz through. It stays in the store and keeps counting
+	// against the allowance, so it is still one of the quizzes being held.
+	submitAPIAnswers(t, handler, first, []string{"red", "blue"})
+
+	// Creating a third quiz has to make room, and the way it does that is by
+	// dropping the oldest finished quiz — which is `first`.
+	third := createAPIQuizFrom(t, handler, addr)
+	if third == first || third == second {
+		t.Fatal("create after finishing returned an existing quiz's ID")
+	}
+
+	// The dropped quiz is gone from the store: it gave up its slot.
+	gone := apiRequest(handler, http.MethodGet, "/api/quizzes/"+first, "")
+	assertAPIError(t, gone, http.StatusNotFound)
+	if state := getAPIQuiz(t, handler, third); state.Phase != api.InProgress {
+		t.Fatalf("new quiz phase = %q, want InProgress", state.Phase)
+	}
+
+	// Both held quizzes are now unfinished. A visitor who finishes one and then
+	// restarts it has nothing droppable left for the next creation...
+	submitAPIAnswers(t, handler, second, []string{"red", "blue"})
+	restarted := apiRequest(handler, http.MethodPost, "/api/quizzes/"+second+"/restart", "")
+	if restarted.Code != http.StatusOK {
+		t.Fatalf("restart status = %d, want %d; body %s", restarted.Code, http.StatusOK, restarted.Body)
+	}
+	assertState(t, decodeState(t, restarted), initialState)
+
+	refusedAgain := apiRequestFrom(handler, http.MethodPost, "/api/quizzes", "", addr)
+	assertAPIError(t, refusedAgain, http.StatusTooManyRequests)
+
+	// ...but finishing a quiz again makes one droppable, so the visitor can
+	// always start another — this time `third` is the oldest finished one.
+	submitAPIAnswers(t, handler, third, []string{"red", "blue"})
+	fourth := createAPIQuizFrom(t, handler, addr)
+	if fourth == first || fourth == second || fourth == third {
+		t.Fatal("create after finishing returned an existing quiz's ID")
+	}
+	goneAgain := apiRequest(handler, http.MethodGet, "/api/quizzes/"+third, "")
+	assertAPIError(t, goneAgain, http.StatusNotFound)
+
+	// The store's total cap still holds even though finished quizzes are around:
+	// a finished session occupies a store slot until it is dropped or expires.
+	totalStore := &QuizStore{MaxPerAddress: -1, MaxSessions: 2}
+	totalHandler := newTestAPIHandler(t, totalStore, apiTestQuestions)
+	a := createAPIQuiz(t, totalHandler)
+	b := createAPIQuiz(t, totalHandler)
+	if b == "" {
+		t.Fatal("second create returned no ID; the store should have held two quizzes")
+	}
+	submitAPIAnswers(t, totalHandler, a, []string{"red", "blue"})
+	full := apiRequestFrom(totalHandler, http.MethodPost, "/api/quizzes", "", "")
+	assertAPIError(t, full, http.StatusServiceUnavailable)
 }

@@ -17,9 +17,9 @@ import (
 var shutdownTimeout = 10 * time.Second
 
 // NewHandler returns the full application: the JSON API under /api and the
-// HTML pages everywhere else.
-func NewHandler(store *QuizStore, questions []quiz.Question) (http.Handler, error) {
-	apiHandler, err := NewAPIHandler(store, questions)
+// HTML pages everywhere else. API options configure the JSON half only.
+func NewHandler(store *QuizStore, questions []quiz.Question, opts ...APIOption) (http.Handler, error) {
+	apiHandler, err := NewAPIHandler(store, questions, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("create API handler: %w", err)
 	}
@@ -37,7 +37,12 @@ func NewHandler(store *QuizStore, questions []quiz.Question) (http.Handler, erro
 // gracefully, waiting up to shutdownTimeout for requests in flight.
 func Serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
 	srv := &http.Server{
-		Handler:           handler,
+		Handler: handler,
+		// Connection-level errors (timeouts, aborted reads) would otherwise be
+		// printed with the client's IP and port. Route them through slog with
+		// addresses redacted so rejections stay diagnosable without logging
+		// personal data.
+		ErrorLog:          newRedactingErrorLog(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,

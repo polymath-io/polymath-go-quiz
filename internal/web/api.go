@@ -25,10 +25,41 @@ type APIServer struct {
 
 var _ api.StrictServerInterface = (*APIServer)(nil)
 
+// APIOption customizes the JSON API handler. Options are applied in order;
+// an option given twice wins.
+type APIOption func(*apiHandlerOptions)
+
+type apiHandlerOptions struct {
+	createRateLimit     *CreateRateLimiter
+	trustedProxyEntries []string
+}
+
+// WithCreateRateLimit limits how quickly one client address may create
+// quizzes. A nil limiter, or one with a rate of zero or less, leaves creation
+// unlimited.
+func WithCreateRateLimit(limiter *CreateRateLimiter) APIOption {
+	return func(opts *apiHandlerOptions) { opts.createRateLimit = limiter }
+}
+
+// WithTrustedProxies tells the handler which reverse proxies' X-Forwarded-For
+// header may be believed, in the same form as the server's -trusted-proxy
+// flag: comma-separated IPs or CIDRs, blanks ignored. It is what lets the
+// per-address quiz allowance follow real visitors behind a proxy instead of
+// collapsing on the proxy's own address. NewAPIHandler returns an error for an
+// entry that is neither a CIDR nor a bare address.
+func WithTrustedProxies(trustedProxyEntries []string) APIOption {
+	return func(opts *apiHandlerOptions) { opts.trustedProxyEntries = trustedProxyEntries }
+}
+
 // NewAPIHandler returns the JSON API, with routes under /api. Each request is
 // checked against the OpenAPI spec before it reaches a handler. The error is
 // only non-nil if the embedded spec cannot be loaded.
-func NewAPIHandler(store *QuizStore, questions []quiz.Question) (http.Handler, error) {
+func NewAPIHandler(store *QuizStore, questions []quiz.Question, opts ...APIOption) (http.Handler, error) {
+	handlerOptions := apiHandlerOptions{}
+	for _, opt := range opts {
+		opt(&handlerOptions)
+	}
+
 	validate, err := newAPIValidator()
 	if err != nil {
 		return nil, err
@@ -45,7 +76,36 @@ func NewAPIHandler(store *QuizStore, questions []quiz.Question) (http.Handler, e
 		ErrorHandlerFunc: apiRequestError,
 	})
 
-	return validate(routes), nil
+	trusted, err := parseTrustedProxyEntries(handlerOptions.trustedProxyEntries)
+	if err != nil {
+		return nil, fmt.Errorf("parse trusted proxies: %w", err)
+	}
+
+	handler := validate(routes)
+	if handlerOptions.createRateLimit != nil {
+		// The limiter runs first so that a flood cannot reach the validator.
+		handler = handlerOptions.createRateLimit.Middleware(handler)
+	}
+
+	// Always on, so the store can hold each client address to its allowance of
+	// open quizzes no matter how the rate limiter is configured. It resolves
+	// the caller's address once per request and parks it in the context.
+	handler = withClientAddress(handler, trusted)
+
+	// Outermost, so every response carries these headers, including 429s and
+	// 503s written before any handler runs. Quiz state must never be cached
+	// by intermediaries, and JSON must not be sniffed as another type.
+	handler = withSecurityHeaders(handler)
+
+	return handler, nil
+}
+
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // The generated defaults write err.Error() as plain text, which can reveal
@@ -56,14 +116,16 @@ func NewAPIHandler(store *QuizStore, questions []quiz.Question) (http.Handler, e
 // apiRequestError handles a request the generated code could not bind, such
 // as a malformed path parameter or JSON body.
 func apiRequestError(w http.ResponseWriter, r *http.Request, err error) {
-	slog.Info("api: bad request", "route", r.Pattern, "err", err)
+	// The error may carry connection details with both ends' addresses, so log
+	// it redacted the same way every other client-address-bearing message is.
+	slog.Info("api: bad request", "route", r.Pattern, "err", redactAddresses(err.Error()))
 	writeAPIError(w, http.StatusBadRequest, "invalid request")
 }
 
 // apiInternalError handles an error returned by an APIServer method or while
 // writing its response.
 func apiInternalError(w http.ResponseWriter, r *http.Request, err error) {
-	slog.Error("api: internal error", "route", r.Pattern, "err", err)
+	slog.Error("api: internal error", "route", r.Pattern, "err", redactAddresses(err.Error()))
 	writeAPIError(w, http.StatusInternalServerError, "internal server error")
 }
 
@@ -77,7 +139,9 @@ func writeAPIError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
-		slog.Warn("api: could not write error response", "err", err)
+		// A failed write usually means the client went away mid-response; keep the
+		// reason but drop the addresses of either end from the log.
+		slog.Warn("api: could not write error response", "err", redactAddresses(err.Error()))
 	}
 }
 
@@ -86,7 +150,10 @@ func apiQuizURL(id string) string {
 }
 
 func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizRequestObject) (api.CreateQuizResponseObject, error) {
-	session, err := s.store.NewSession(s.questions)
+	session, err := s.store.NewSession(s.questions, clientAddressFromContext(ctx))
+	if errors.Is(err, ErrTooManyQuizzesPerAddress) {
+		return api.CreateQuiz429JSONResponse{Message: "too many open quizzes; finish them or let them expire"}, nil
+	}
 	if errors.Is(err, ErrTooManySessions) {
 		return api.CreateQuiz503JSONResponse{Message: "too many open quizzes, try again later"}, nil
 	}
@@ -134,6 +201,9 @@ func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRe
 	outcome := session.Quiz.SubmitAnswer(request.Body.Answer)
 	switch outcome.Result {
 	case quiz.SubmitAccepted:
+		// Finishing a quiz needs no store bookkeeping: the finished quiz stays in
+		// the store and keeps counting against its address's allowance, and the
+		// next creation drops it — or another finished one — to make room.
 		state, err := toQuizState(session.ID, outcome.Spec, outcome.Status)
 		if err != nil {
 			return nil, err
@@ -156,6 +226,9 @@ func (s *APIServer) RestartQuiz(ctx context.Context, request api.RestartQuizRequ
 		return api.RestartQuiz404JSONResponse(notFoundBody), nil
 	}
 
+	// Restarting needs no store bookkeeping either: the quiz stays stored and
+	// counts against its address's allowance, and an unfinished quiz — a
+	// restarted one included — is never dropped to make room for a new quiz.
 	spec, status := session.Quiz.Restart()
 	state, err := toQuizState(session.ID, spec, status)
 	if err != nil {

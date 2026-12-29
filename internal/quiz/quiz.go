@@ -136,6 +136,17 @@ func (q *Quiz) Snapshot() (QuizSpec, QuizStatus) {
 	return q.Spec, q.statusCopy()
 }
 
+// Done reports whether the quiz has been answered through to its last question,
+// so there is nothing left for the visitor to do but restart it. The store uses
+// this to tell finished quizzes — which may be dropped to make room for a new
+// one — from ones that are still in progress and must never be dropped.
+func (q *Quiz) Done() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	return q.Status.Phase == QuizPhaseDone
+}
+
 // statusCopy returns q.Status with its own copy of LastAnswer, so callers
 // cannot change the quiz through the pointer. It must be called with q.mu held.
 func (q *Quiz) statusCopy() QuizStatus {
