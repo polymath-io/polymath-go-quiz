@@ -259,6 +259,13 @@ func (c *apiClient) call(ctx context.Context, op, method, path string, body any,
 
 	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if err != nil {
+		// The context also bounds reading the body: a deadline that hits after
+		// the headers arrive surfaces here. A request cut short by the test
+		// ending is not a server failure.
+		if ctx.Err() != nil {
+			return api.QuizState{}, ctx.Err()
+		}
+
 		c.stats.recordError(op + " failed reading body")
 		return api.QuizState{}, fmt.Errorf("%s read body: %w", op, err)
 	}
