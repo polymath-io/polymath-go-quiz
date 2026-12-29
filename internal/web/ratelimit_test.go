@@ -284,6 +284,32 @@ func Test_CreateRateLimiter_ClientAddressJoinsHeaderLines(t *testing.T) {
 	}
 }
 
+// parseAddressEntry must return an IPv4-mapped entry as the plain IPv4 address
+// it carries, in both the bare and the port form, so trusted-proxy prefixes
+// written in IPv4 form (10.0.0.0/8) match a hop that arrived mapped rather than
+// missing it and believing it as the visitor.
+func Test_ParseAddressEntry_UnmapsIPv4MappedEntries(t *testing.T) {
+	tests := map[string]struct {
+		entry string
+		want  string
+	}{
+		"bare mapped address":      {entry: "::ffff:10.0.0.5", want: "10.0.0.5"},
+		"mapped address with port": {entry: "[::ffff:10.0.0.5]:443", want: "10.0.0.5"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			addr, ok := parseAddressEntry(tc.entry)
+			if !ok {
+				t.Fatalf("parseAddressEntry(%q) should parse", tc.entry)
+			}
+			if got := addr.String(); got != tc.want {
+				t.Errorf("parseAddressEntry(%q) = %v, want %v", tc.entry, got, tc.want)
+			}
+		})
+	}
+}
+
 func Test_ParsePeerHost(t *testing.T) {
 	tests := map[string]struct {
 		remoteAddr string
@@ -573,6 +599,23 @@ func Test_CreateRateLimiter_ClientAddressWalksHeaderFromRight(t *testing.T) {
 			trusted:    []string{lb},
 			remoteAddr: lb + ":443",
 			xff:        "203.0.113.7, " + lb,
+			want:       "203.0.113.7",
+		},
+		{
+			// A dual-stack proxy writing its own hop in IPv4-mapped form must
+			// still match the plain IPv4 trusted prefix and be skipped, or the
+			// mapped twin would be believed as the visitor instead.
+			name:       "mapped proxy hop is skipped so the client wins (bare form)",
+			trusted:    []string{"10.0.0.0/8"},
+			remoteAddr: "10.0.0.9:443",
+			xff:        "203.0.113.7, ::ffff:10.0.0.5",
+			want:       "203.0.113.7",
+		},
+		{
+			name:       "mapped proxy hop with a port is skipped so the client wins",
+			trusted:    []string{"10.0.0.0/8"},
+			remoteAddr: "10.0.0.9:443",
+			xff:        "203.0.113.7, [::ffff:10.0.0.5]:443",
 			want:       "203.0.113.7",
 		},
 		{

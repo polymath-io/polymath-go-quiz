@@ -321,16 +321,34 @@ func firstUntrustedXForwardedFor(lines []string, trustedProxies []netip.Prefix) 
 }
 
 // parseAddressEntry accepts a bare address or an address with a port and reports
-// whether either form parsed.
+// whether either form parsed. As parsePeerHost does for the connection peer, an
+// IPv4-mapped entry is returned as the plain IPv4 address it carries, so that a
+// hop a dual-stack proxy wrote in mapped form still matches a configured IPv4
+// trusted prefix — otherwise it slips past the match and is believed as the
+// visitor instead of being skipped as a proxy.
 func parseAddressEntry(entry string) (netip.Addr, bool) {
+	var addr netip.Addr
+	var ok bool
+
 	if addrPort, err := netip.ParseAddrPort(entry); err == nil {
-		return addrPort.Addr(), true
-	}
-	if addr, err := netip.ParseAddr(entry); err == nil {
-		return addr, true
+		addr = addrPort.Addr()
+		ok = true
+	} else if plainAddr, err := netip.ParseAddr(entry); err == nil {
+		addr = plainAddr
+		ok = true
 	}
 
-	return netip.Addr{}, false
+	if !ok {
+		return netip.Addr{}, false
+	}
+
+	// Normalize the representation so trusted-proxy matching and per-client keys
+	// see one address per visitor instead of a mapped twin.
+	if addr.Is4In6() {
+		addr = addr.Unmap()
+	}
+
+	return addr, true
 }
 
 // parsePeerHost splits RemoteAddr into an address, coping with the host:port
