@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"math"
 	"net"
@@ -112,6 +113,17 @@ func parseTrustedProxyEntries(entries []string) ([]netip.Prefix, error) {
 func parseTrustedProxy(entry string) (netip.Prefix, error) {
 	prefix, err := netip.ParsePrefix(entry)
 	if err == nil {
+		if prefix.Addr().Is4In6() {
+			// An IPv4-mapped CIDR is a plain IPv4 network written in mapped
+			// form; peers arrive unmapped (see parsePeerHost), so the v6
+			// prefix would match nothing. Convert it to the IPv4 prefix it
+			// means, e.g. ::ffff:203.0.113.0/120 becomes 203.0.113.0/24.
+			bits := prefix.Bits()
+			if bits <= 96 {
+				return netip.Prefix{}, fmt.Errorf("trusted proxy %q is an IPv4-mapped CIDR of /%d; use its IPv4 form instead", entry, bits)
+			}
+			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), bits-96)
+		}
 		return prefix.Masked(), nil
 	}
 

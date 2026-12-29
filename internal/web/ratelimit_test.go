@@ -383,6 +383,27 @@ func Test_ResolveClientAddress_TrustedProxyZonedPeer(t *testing.T) {
 	}
 }
 
+// A configured IPv4-mapped CIDR must match the unmapped peer it means rather
+// than matching nothing at all.
+func Test_NewCreateRateLimiter_ConvertsMappedCIDREntries(t *testing.T) {
+	limiter, err := NewCreateRateLimiter(1, []string{"::ffff:203.0.113.0/120"})
+	if err != nil {
+		t.Fatalf("NewCreateRateLimiter(::ffff:203.0.113.0/120): %v", err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/quizzes", nil)
+	request.RemoteAddr = "[::ffff:203.0.113.7]:54321"
+	if got := limiter.clientAddress(request); got != "203.0.113.7" {
+		t.Errorf("clientAddress() = %q, want \"203.0.113.7\"", got)
+	}
+
+	// A prefix too short to express in IPv4 is rejected instead of silently
+	// matching nothing.
+	if _, err := NewCreateRateLimiter(1, []string{"::ffff:0.0.0.0/96"}); err == nil {
+		t.Fatal("an IPv4-mapped CIDR of /96 or shorter should be rejected")
+	}
+}
+
 func Test_CreateRateLimiter_MiddlewareOnlyGatesCreations(t *testing.T) {
 	store := &QuizStore{}
 	questions := []quiz.Question{
