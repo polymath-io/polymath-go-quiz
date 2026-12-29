@@ -10,8 +10,9 @@ import (
 // error strings like "read tcp 127.0.0.1:8083->127.0.0.1:54728: i/o timeout".
 var ipv4Port = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+\b`)
 
-// ipv6Port matches a bracketed IPv6 address with an optional port.
-var ipv6Port = regexp.MustCompile(`\[[0-9a-fA-F:.]+\](?::\d+)?`)
+// ipv6Port matches a bracketed IPv6 address with an optional zone ID (as on
+// link-local addresses) and an optional port.
+var ipv6Port = regexp.MustCompile(`\[[0-9a-fA-F:.]+(?:%[^\]\s]+)?\](?::\d+)?`)
 
 // redactAddresses replaces every IP address and port pair in s with
 // "[redacted]", so connection-level error text can be logged without the

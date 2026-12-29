@@ -26,6 +26,13 @@ func TestRedactAddresses(t *testing.T) {
 			contains: []string{"[redacted]", "broken pipe"},
 			notWant:  []string{"2001:db8", "443", "5234"},
 		},
+		// A link-local peer formats with a zone ID, which net error strings
+		// carry inside the brackets; it must redact like any other address.
+		"zoned ipv6 with port": {
+			input:    "read tcp [fe80::1%eth0]:54321->[fe80::2%eth0]:8083: i/o timeout",
+			contains: []string{"[redacted]", "i/o timeout"},
+			notWant:  []string{"fe80::1", "fe80::2", "54321", "8083", "%eth0"},
+		},
 		"no addresses left alone": {
 			input:    "plain error with no network detail",
 			contains: []string{"plain error"},
