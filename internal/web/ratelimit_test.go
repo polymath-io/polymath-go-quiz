@@ -339,9 +339,10 @@ func Test_ResolveClientAddress_TrustedProxyNormalizesMappedPeer(t *testing.T) {
 	}
 }
 
-// A link-local IPv6 peer carries a zone ID that netip.ParseAddr rejects; the
-// peer must still be grouped by its /64 instead of falling back to raw strings
-// (which would give every source port its own bucket).
+// A link-local IPv6 peer carries a zone ID. ParseAddr accepts it, but
+// netip.Prefix.Contains never matches a zoned address, so the peer must still
+// be grouped by its /64 instead of falling back to raw strings (which would
+// give every source port its own bucket).
 func Test_ResolveClientAddress_ZonedLinkLocalPeerIsGrouped(t *testing.T) {
 	limiter, err := NewCreateRateLimiter(1, nil)
 	if err != nil {
@@ -359,6 +360,26 @@ func Test_ResolveClientAddress_ZonedLinkLocalPeerIsGrouped(t *testing.T) {
 	want := clientAddressGroup(netip.MustParseAddr("fe80::1"))
 	if got != want {
 		t.Errorf("clientAddress() = %q, want %q", got, want)
+	}
+}
+
+// A trusted proxy reached over a link-local address (with a zone ID in the
+// peer) must still match its configured prefix and get its X-Forwarded-For
+// honored, exactly as it does when the address is unzoned.
+func Test_ResolveClientAddress_TrustedProxyZonedPeer(t *testing.T) {
+	limiter, err := NewCreateRateLimiter(1, []string{"fe80::/64"})
+	if err != nil {
+		t.Fatalf("NewCreateRateLimiter: %v", err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/quizzes", nil)
+	request.RemoteAddr = "[fe80::1%eth0]:54321"
+	request.Header.Set("X-Forwarded-For", "198.51.100.7")
+
+	// If the zoned peer had not matched fe80::/64, the header would be ignored
+	// and the key would be the peer's /64 instead.
+	if got := limiter.clientAddress(request); got != "198.51.100.7" {
+		t.Errorf("clientAddress() = %q, want \"198.51.100.7\"", got)
 	}
 }
 

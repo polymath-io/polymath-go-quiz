@@ -305,9 +305,9 @@ func lastXForwardedFor(lines []string) netip.Addr {
 
 // parsePeerHost splits RemoteAddr into an address, coping with the host:port
 // form net/http always sets, with IPv6 brackets, and with the two normalizations
-// every per-client check needs: a zone ID is dropped (it names an interface,
-// not a visitor), and an IPv4-mapped address becomes the plain IPv4 client it
-// carries.
+// every per-client check needs: a zone ID is dropped, because netip.Prefix.
+// Contains never matches a zoned address and trusted-proxy matching would fail,
+// and an IPv4-mapped address becomes the plain IPv4 client it carries.
 func parsePeerHost(remoteAddr string) (netip.Addr, bool) {
 	if remoteAddr == "" {
 		return netip.Addr{}, false
@@ -318,9 +318,11 @@ func parsePeerHost(remoteAddr string) (netip.Addr, bool) {
 		host = remoteAddr
 	}
 
-	// A link-local address may carry a zone ID ([fe80::1%eth0]), which
-	// netip.ParseAddr rejects. The interface is irrelevant to which visitor
-	// this is, so drop it before parsing rather than failing the whole peer.
+	// A link-local address may carry a zone ID ([fe80::1%eth0]). ParseAddr
+	// accepts it, but netip.Prefix.Contains never matches an address with a
+	// zone (fe80::/64 does not contain fe80::1%eth0), so a trusted-proxy or
+	// per-client check would silently miss it. The interface names hardware,
+	// not the visitor, so drop the zone before matching.
 	if i := strings.IndexByte(host, '%'); i >= 0 {
 		host = host[:i]
 	}
