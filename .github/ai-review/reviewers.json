@@ -15,6 +15,7 @@
   "polyAI": {
     "cli": "copilot",
     "model": "auto",
+    "auto_profile": "intelligence",
     "max_ai_credits": 50,
     "key_secret": "COPILOT_GITHUB_TOKEN"
   }
