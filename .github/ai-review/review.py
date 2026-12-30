@@ -305,6 +305,8 @@ def copilot(cfg, model, prompt, timeout):
         ]
         env = {"PATH": os.environ["PATH"], "HOME": home, "CI": "true",
                "COPILOT_GITHUB_TOKEN": token}
+        if cfg.get("auto_profile"):  # how "auto" picks its model
+            env["COPILOT_AUTO_TIER"] = cfg["auto_profile"]
         text = system_prompt(cfg) + "\nIgnore any limit on the length of answers.\n\n" + prompt
         try:
             run = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -320,6 +322,9 @@ def copilot(cfg, model, prompt, timeout):
             raise ModelError("no answer in time", "next") from e
         if run.returncode:
             why = errors or answer
+            if cfg.get("auto_profile") and re.search(r"\bAuto (tier|profile|preference)", why):
+                print("The Copilot plan refused auto_profile, using its default", file=sys.stderr)
+                return copilot({**cfg, "auto_profile": ""}, model, prompt, timeout)
             if token:
                 why = why.replace(token, "***")
             why = " ".join(why.split())[:300]

@@ -26,7 +26,8 @@ same time, so they don't see each other's review.
 
 `polyAI` runs the Copilot command-line tool without any tools of its own, and uses the
 AI credits of the token's owner. The token is a fine-grained one with only the account
-permission "Copilot Requests". `max_ai_credits` (at least 30) is a soft limit per diff part.
+permission "Copilot Requests". `auto_profile` is `efficiency` (cheapest), `balance` or
+`intelligence` (best reviews, more credits). `max_ai_credits` (at least 30) is a soft limit per diff part.
 
 Free models are often busy. A reviewer then uses its backup model, and the review's
 heading names the model that wrote it. `backup_after` is how many seconds the first model
