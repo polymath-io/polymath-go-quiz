@@ -67,17 +67,24 @@ func Test_APIResponsesMatchSpec(t *testing.T) {
 			method: http.MethodGet, target: "/api/quizzes/{id}", wantStatus: http.StatusInternalServerError},
 
 		{name: "answer", method: http.MethodPost, target: "/api/quizzes/{id}/answers",
-			body: `{"answer":"red"}`, contentType: json, wantStatus: http.StatusOK},
+			body: `{"answer":"red","questionNumber":1}`, contentType: json, wantStatus: http.StatusOK},
 		{name: "answer without an answer", method: http.MethodPost, target: "/api/quizzes/{id}/answers",
-			body: `{}`, contentType: json, wantStatus: http.StatusBadRequest},
+			body: `{"questionNumber":1}`, contentType: json, wantStatus: http.StatusBadRequest},
 		{name: "answer an unknown quiz", method: http.MethodPost, target: "/api/quizzes/" + unknown + "/answers",
-			body: `{"answer":"red"}`, contentType: json, wantStatus: http.StatusNotFound},
+			body: `{"answer":"red","questionNumber":1}`, contentType: json, wantStatus: http.StatusNotFound},
+		{name: "answer with a stale question number", method: http.MethodPost, target: "/api/quizzes/{id}/answers",
+			body: `{"answer":"red","questionNumber":2}`, contentType: json, wantStatus: http.StatusConflict},
+		// The stale check comes first, so an answer that is for a question the
+		// quiz has moved past and is not even an option gets 409, not 400.
+		{name: "answer with a stale question number and an invalid option", method: http.MethodPost,
+			target: "/api/quizzes/{id}/answers",
+			body:   `{"answer":"green","questionNumber":2}`, contentType: json, wantStatus: http.StatusConflict},
 		{name: "answer a finished quiz",
 			prepare: func(t *testing.T, h http.Handler, _ *QuizStore, id string) {
 				submitAPIAnswers(t, h, id, []string{"red", "blue"})
 			},
 			method: http.MethodPost, target: "/api/quizzes/{id}/answers",
-			body: `{"answer":"red"}`, contentType: json, wantStatus: http.StatusConflict},
+			body: `{"answer":"red","questionNumber":2}`, contentType: json, wantStatus: http.StatusConflict},
 		{name: "answer with a body that is too large", method: http.MethodPost, target: "/api/quizzes/{id}/answers",
 			body: `{"answer":"` + strings.Repeat("x", maxAPIBodyBytes) + `"}`, contentType: json,
 			wantStatus: http.StatusRequestEntityTooLarge},
@@ -85,7 +92,7 @@ func Test_APIResponsesMatchSpec(t *testing.T) {
 			body: `red`, contentType: "text/plain", wantStatus: http.StatusUnsupportedMediaType},
 		{name: "answer on a corrupt quiz", prepare: corruptQuiz,
 			method: http.MethodPost, target: "/api/quizzes/{id}/answers",
-			body: `{"answer":"red"}`, contentType: json, wantStatus: http.StatusInternalServerError},
+			body: `{"answer":"red","questionNumber":1}`, contentType: json, wantStatus: http.StatusInternalServerError},
 
 		{name: "restart", method: http.MethodPost, target: "/api/quizzes/{id}/restart", wantStatus: http.StatusOK},
 		{name: "restart with a malformed ID", method: http.MethodPost, target: "/api/quizzes/not-an-id/restart",

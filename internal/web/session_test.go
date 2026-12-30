@@ -236,7 +236,7 @@ func Test_QuizStoreCreatesIndependentSessions(t *testing.T) {
 				t.Fatal("NewSession() returned the same ID for two sessions")
 			}
 
-			first.Quiz.SubmitAnswer(tt.answer)
+			first.Quiz.SubmitAnswer(1, tt.answer)
 			firstSpec, firstStatus := first.Quiz.Snapshot()
 			secondSpec, secondStatus := second.Quiz.Snapshot()
 
@@ -485,7 +485,7 @@ func Test_QuizStoreCountsEveryStoredQuizTowardAddressAllowance(t *testing.T) {
 			}
 		}
 
-		outcome := session.Quiz.SubmitAnswer("red")
+		outcome := session.Quiz.SubmitAnswer(1, "red")
 		if outcome.Result != quiz.SubmitAccepted || outcome.Status.Phase != quiz.QuizPhaseDone {
 			t.Fatalf("finishing round %d: result = %v, phase = %q; want accepted and Done",
 				i+1, outcome.Result, outcome.Status.Phase)
@@ -528,7 +528,7 @@ func Test_QuizStoreFinishedVisitorAlwaysCanStartNewQuizzes(t *testing.T) {
 			t.Fatalf("NewSession() in round %d for a visitor who finished everything: %v", round+1, err)
 		}
 
-		outcome := session.Quiz.SubmitAnswer("red")
+		outcome := session.Quiz.SubmitAnswer(1, "red")
 		if outcome.Result != quiz.SubmitAccepted || outcome.Status.Phase != quiz.QuizPhaseDone {
 			t.Fatalf("finishing round %d: result = %v, phase = %q; want accepted and Done", round+1, outcome.Result, outcome.Status.Phase)
 		}
@@ -564,8 +564,8 @@ func Test_QuizStoreEvictsOldestFinishedToMakeRoom(t *testing.T) {
 	store.sessions[first.ID].createdAt = base
 	store.sessions[second.ID].createdAt = base.Add(time.Hour)
 
-	first.Quiz.SubmitAnswer("red")
-	second.Quiz.SubmitAnswer("red")
+	first.Quiz.SubmitAnswer(1, "red")
+	second.Quiz.SubmitAnswer(1, "red")
 
 	// The next quiz drops the older finished one to make room.
 	third, err := store.NewSession(questions, addr)
@@ -600,7 +600,7 @@ func Test_QuizStoreNeverEvictsUnfinishedQuizzesToMakeRoom(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession() first: %v", err)
 	}
-	if outcome := first.Quiz.SubmitAnswer("red"); outcome.Status.Phase != quiz.QuizPhaseDone {
+	if outcome := first.Quiz.SubmitAnswer(1, "red"); outcome.Status.Phase != quiz.QuizPhaseDone {
 		t.Fatalf("finishing the quiz: phase = %q, want Done", outcome.Status.Phase)
 	}
 

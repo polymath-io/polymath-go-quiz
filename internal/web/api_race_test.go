@@ -42,24 +42,22 @@ func Test_APIConcurrentRequestsOnOneQuiz(t *testing.T) {
 // raceRequest is one request the race test sends, with the statuses it may get
 // while other goroutines change the same quiz.
 type raceRequest struct {
-	method, path, body string
-	answer             string // the answer sent, if the request submits one
-	restart            bool
-	allowed            []int
+	method, path string
+	answer       string // the answer sent, if the request submits one
+	restart      bool
+	allowed      []int
 }
 
 var raceRequests = []raceRequest{
 	{
 		method:  http.MethodPost,
 		path:    "/answers",
-		body:    `{"answer":"red"}`,
 		answer:  "red",
 		allowed: []int{http.StatusOK, http.StatusConflict},
 	},
 	{
 		method:  http.MethodPost,
 		path:    "/answers",
-		body:    `{"answer":"blue"}`,
 		answer:  "blue",
 		allowed: []int{http.StatusOK, http.StatusConflict},
 	},
@@ -76,37 +74,59 @@ var raceRequests = []raceRequest{
 }
 
 // sendMixedRequests sends count requests, cycling through raceRequests from a different starting point for each worker.
+// An answer request names the question the worker believes it is answering; the
+// number it follows back from every accepted or read response, so a submission
+// the quiz has moved past — restarted by another worker, or answered first by a
+// concurrent duplicate — comes back 409 instead of being silently accepted.
 func sendMixedRequests(t *testing.T, handler http.Handler, id string, worker, count int) {
+	known := int32(1) // the question number this worker believes the quiz is on
+
 	for i := range count {
 		r := raceRequests[(worker+i)%len(raceRequests)]
-		response := apiRequest(handler, r.method, "/api/quizzes/"+id+r.path, r.body)
-		checkRaceResponse(t, r, response.Code, response.Body.Bytes())
+
+		body := ""
+		if r.answer != "" {
+			encoded, err := json.Marshal(api.SubmitAnswerRequest{QuestionNumber: known, Answer: r.answer})
+			if err != nil {
+				t.Errorf("encode answer request for worker %d: %v", worker, err)
+
+				continue
+			}
+			body = string(encoded)
+		}
+
+		response := apiRequest(handler, r.method, "/api/quizzes/"+id+r.path, body)
+		state := checkRaceResponse(t, r, response.Code, response.Body.Bytes())
+		if state != nil {
+			known = state.QuestionNumber
+		}
 	}
 }
 
 // checkRaceResponse checks the status is allowed and, for a 200, that the reported state is one the quiz can be in
-// and fits the request that got it. It uses t.Errorf, not t.Fatalf, because it runs outside the test's goroutine.
-func checkRaceResponse(t *testing.T, r raceRequest, status int, body []byte) {
+// and fits the request that got it. It returns the decoded state of a 200 so callers can follow the question number,
+// or nil otherwise. It uses t.Errorf, not t.Fatalf, because it runs outside the test's goroutine.
+func checkRaceResponse(t *testing.T, r raceRequest, status int, body []byte) *api.QuizState {
 	label := r.method + " " + r.path
 	if !slices.Contains(r.allowed, status) {
 		t.Errorf("%s: status = %d, want one of %v; body %s", label, status, r.allowed, body)
 
-		return
+		return nil
 	}
 
 	if status != http.StatusOK {
-		return
+		return nil
 	}
 
 	var state api.QuizState
 	if err := json.Unmarshal(body, &state); err != nil {
 		t.Errorf("%s: decode %q: %v", label, body, err)
 
-		return
+		return nil
 	}
 
 	if !checkStateInvariants(t, label, state) {
-		return
+		return nil
 	}
 
 	switch {
@@ -116,6 +136,8 @@ func checkRaceResponse(t *testing.T, r raceRequest, status int, body []byte) {
 	case r.answer != "":
 		checkAnswered(t, label, state, r.answer)
 	}
+
+	return &state
 }
 
 // checkStateInvariants checks what holds for every state the API reports, however the requests interleave. It

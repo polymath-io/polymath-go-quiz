@@ -124,7 +124,7 @@ function questionView(state) {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const answer = new FormData(form).get("answer");
-    act(submit, () => submitAnswer(state.id, answer));
+    act(submit, () => submitAnswer(state.id, state.questionNumber, answer));
   });
 
   return form;
@@ -137,8 +137,19 @@ function doneView(state) {
   return el("div", {}, el("p", { textContent: "Quiz finished." }), restart);
 }
 
-async function submitAnswer(id, answer) {
-  show(await callAPI("POST", "/quizzes/" + encodeURIComponent(id) + "/answers", { answer }));
+// submitAnswer sends the answer for the question on screen. The server checks
+// that number against its own current question: a repeated send whose first
+// reply was lost gets 409 instead of skipping a question, and then the page
+// fetches the quiz again so the player sees where it really stands.
+async function submitAnswer(id, questionNumber, answer) {
+  const result = await callAPI("POST", "/quizzes/" + encodeURIComponent(id) + "/answers", { questionNumber, answer });
+  if (result.status === 409) {
+    show(await callAPI("GET", "/quizzes/" + encodeURIComponent(id)));
+
+    return;
+  }
+
+  show(result);
 }
 
 async function restartQuiz(id) {
