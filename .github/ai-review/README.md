@@ -1,7 +1,8 @@
 # AI reviewers
 
-Comment `@polyAI-1.reviewer` or `@polyAI-2.reviewer` on a pull request to ask for a
-review. Add text to steer it, e.g. `@polyAI-1.reviewer check the error handling`.
+Comment `@polyAI-1.reviewer` on a pull request to ask for a review. The other reviewers in
+the table below work the same way. Add text to steer it, e.g.
+`@polyAI-1.reviewer check the error handling`.
 
 Each finding is a comment on its line of code. Findings that fit no line of the diff are
 in the review's text. A "Proposed fix" is only a suggestion: whoever resolves a finding,
@@ -21,6 +22,11 @@ same time, so they don't see each other's review.
 | - | - | - |
 | `polyAI-1` | Gemini 4 Hydrogen, then Gemini 3.6 Flash | `GEMINI_API_KEY` |
 | `polyAI-2` | GLM 5.3, then Nemotron 3.5 Super (OpenRouter) | `OPENROUTER_API_KEY` |
+| `polyAI` | GitHub Copilot, which picks the model | `COPILOT_GITHUB_TOKEN` |
+
+`polyAI` runs the Copilot command-line tool without any tools of its own, and uses the
+AI credits of the token's owner. The token is a fine-grained one with only the account
+permission "Copilot Requests". `max_ai_credits` (at least 30) is a soft limit per diff part.
 
 Free models are often busy. A reviewer then uses its backup model, and the review's
 heading names the model that wrote it. `backup_after` is how many seconds the first model
