@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -73,8 +74,70 @@ type QuizStore struct {
 	// the fields above, set it before first use: it is read without locking.
 	MaxPerAddress int
 
-	mu       sync.RWMutex
-	sessions map[string]*Session // ID -> session
+	mu sync.RWMutex
+	// sessions maps a session ID to its session; every change goes through
+	// addSessionLocked or removeSessionLocked so byGroup can never disagree.
+	sessions map[string]*Session
+
+	// byGroup maps each index key to the IDs of the sessions listed under it,
+	// finished or not — groupsFor returns the keys an address lands under. Only
+	// keys holding at least one session have an entry: removeSessionLocked drops
+	// empty ones, so no stale keys pile up. Allowance checks count and find
+	// sessions through this index instead of walking every one.
+	byGroup map[string][]string
+}
+
+// groupsFor returns the index keys an address's quizzes are listed under: its
+// address as NewSession received it. An empty address is never indexed.
+func groupsFor(address string) []string {
+	if address == "" {
+		return nil
+	}
+
+	return []string{address}
+}
+
+// addSessionLocked stores a session and lists it under every group its address
+// belongs to; an empty address is never listed. Must be called with s.mu held.
+func (s *QuizStore) addSessionLocked(session *Session) {
+	if s.sessions == nil {
+		s.sessions = make(map[string]*Session)
+	}
+	s.sessions[session.ID] = session
+
+	for _, group := range groupsFor(session.address) {
+		if s.byGroup == nil {
+			s.byGroup = make(map[string][]string)
+		}
+		s.byGroup[group] = append(s.byGroup[group], session.ID)
+	}
+}
+
+// removeSessionLocked deletes the session with id and unlists it from every
+// group, dropping groups left empty; an unknown ID changes nothing. Sessions
+// placed straight into the map — as tests do — were never listed. Must be called
+// with s.mu held.
+func (s *QuizStore) removeSessionLocked(id string) {
+	session, ok := s.sessions[id]
+	if !ok {
+		return
+	}
+	delete(s.sessions, id)
+
+	for _, group := range groupsFor(session.address) {
+		ids := s.byGroup[group]
+		for i, got := range ids {
+			if got == id {
+				ids = append(ids[:i], ids[i+1:]...)
+				break
+			}
+		}
+		if len(ids) == 0 {
+			delete(s.byGroup, group)
+		} else {
+			s.byGroup[group] = ids
+		}
+	}
 }
 
 // NewSession creates a session for a new quiz over questions, which must pass
@@ -101,14 +164,11 @@ func (s *QuizStore) NewSession(questions []quiz.Question, address string) (*Sess
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sessions == nil {
-		s.sessions = make(map[string]*Session)
-	}
 
 	// The per-address allowance is handled first: it is the more specific
 	// rejection, and it keeps one visitor from consuming every store slot by
 	// cycling create-and-finish.
-	if address != "" && s.maxPerAddress() > 0 {
+	if address != "" && limitOrDefault(s.MaxPerAddress, DefaultMaxQuizzesPerAddress) > 0 {
 		if err := s.makeRoomForAddressLocked(address, now); err != nil {
 			return nil, err
 		}
@@ -131,7 +191,7 @@ func (s *QuizStore) NewSession(questions []quiz.Question, address string) (*Sess
 		address:   address,
 		createdAt: now,
 	}
-	s.sessions[session.ID] = session
+	s.addSessionLocked(session)
 
 	return session, nil
 }
@@ -147,7 +207,7 @@ func (s *QuizStore) Get(id string) (*Session, bool) {
 	}
 
 	if !now.Before(session.ExpiresAt) {
-		delete(s.sessions, id)
+		s.removeSessionLocked(id)
 
 		return nil, false
 	}
@@ -205,7 +265,7 @@ func (s *QuizStore) removeExpiredLocked(now time.Time) int {
 	removed := 0
 	for id, session := range s.sessions {
 		if !now.Before(session.ExpiresAt) {
-			delete(s.sessions, id)
+			s.removeSessionLocked(id)
 			removed++
 		}
 	}
@@ -213,61 +273,44 @@ func (s *QuizStore) removeExpiredLocked(now time.Time) int {
 	return removed
 }
 
-// makeRoomForAddressLocked brings an address's stored quizzes down to its
-// allowance or reports ErrTooManyQuizzesPerAddress when none can be freed. It
-// does nothing when the address already holds fewer than MaxPerAddress quizzes.
-// When it is at the limit, its expired quizzes are dropped first; if the
-// allowance is still full, the oldest finished quiz is removed to make room. An
-// unfinished quiz — including one that was finished and then restarted — is
-// never dropped this way, so an address whose every stored quiz is unfinished is
-// refused. Must be called with s.mu held.
+// makeRoomForAddressLocked brings an address's stored quizzes under its cap or
+// returns ErrTooManyQuizzesPerAddress when none can be freed: expired ones first,
+// then the oldest finished one. An unfinished quiz — restarted included — is never
+// dropped this way, so an address whose every quiz is unfinished is refused. Must
+// be called with s.mu held.
 func (s *QuizStore) makeRoomForAddressLocked(address string, now time.Time) error {
-	if s.storedQuizzesLocked(address) < s.maxPerAddress() {
+	limit := limitOrDefault(s.MaxPerAddress, DefaultMaxQuizzesPerAddress)
+	if len(s.byGroup[address]) < limit {
 		return nil
 	}
 
-	s.removeExpiredForAddressLocked(address, now)
-	if s.storedQuizzesLocked(address) < s.maxPerAddress() {
+	s.removeExpiredInGroupLocked(address, now)
+	if len(s.byGroup[address]) < limit {
 		return nil
 	}
 
 	if oldest := s.oldestFinishedForAddressLocked(address); oldest != nil {
-		delete(s.sessions, oldest.ID)
+		s.removeSessionLocked(oldest.ID)
 		slog.Debug("Dropped an address's oldest finished quiz to make room for a new one")
 		return nil
 	}
 
 	slog.Warn("Per-address quiz allowance full; rejected new quiz",
-		"stored", s.storedQuizzesLocked(address), "max", s.maxPerAddress())
+		"stored", len(s.byGroup[address]), "max", limit)
 
 	return ErrTooManyQuizzesPerAddress
 }
 
-// storedQuizzesLocked counts how many quizzes an address holds in the store,
-// finished or not. Must be called with s.mu held.
-func (s *QuizStore) storedQuizzesLocked(address string) int {
-	count := 0
-	for _, session := range s.sessions {
-		if session.address == address {
-			count++
+// removeExpiredInGroupLocked removes the expired sessions listed under group.
+// Must be called with s.mu held.
+func (s *QuizStore) removeExpiredInGroupLocked(group string, now time.Time) {
+	ids := slices.Clone(s.byGroup[group])
+
+	for _, id := range ids {
+		if session, ok := s.sessions[id]; ok && !now.Before(session.ExpiresAt) {
+			s.removeSessionLocked(id)
 		}
 	}
-
-	return count
-}
-
-// removeExpiredForAddressLocked removes the expired sessions of one address and
-// returns how many were dropped. Must be called with s.mu held.
-func (s *QuizStore) removeExpiredForAddressLocked(address string, now time.Time) int {
-	removed := 0
-	for id, session := range s.sessions {
-		if session.address == address && !now.Before(session.ExpiresAt) {
-			delete(s.sessions, id)
-			removed++
-		}
-	}
-
-	return removed
 }
 
 // oldestFinishedForAddressLocked returns the finished quiz an address created
@@ -278,8 +321,9 @@ func (s *QuizStore) removeExpiredForAddressLocked(address string, now time.Time)
 func (s *QuizStore) oldestFinishedForAddressLocked(address string) *Session {
 	var oldest *Session
 
-	for _, session := range s.sessions {
-		if session.address != address || !session.Quiz.Done() {
+	for _, id := range s.byGroup[address] {
+		session, ok := s.sessions[id]
+		if !ok || !session.Quiz.Done() {
 			continue
 		}
 		if oldest == nil ||
@@ -292,15 +336,18 @@ func (s *QuizStore) oldestFinishedForAddressLocked(address string) *Session {
 	return oldest
 }
 
-func (s *QuizStore) maxPerAddress() int {
-	switch {
-	case s.MaxPerAddress < 0:
-		return 0 // unlimited: the check in NewSession is skipped entirely
-	case s.MaxPerAddress > 0:
-		return s.MaxPerAddress
-	default:
-		return DefaultMaxQuizzesPerAddress
+// limitOrDefault maps a configured cap onto its effective value: below zero means
+// unlimited — callers skip the check entirely — zero means the default, and above
+// zero the setting itself.
+func limitOrDefault(value, def int) int {
+	if value < 0 {
+		return 0
 	}
+	if value == 0 {
+		return def
+	}
+
+	return value
 }
 
 func newSessionID() (string, error) {

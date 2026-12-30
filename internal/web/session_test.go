@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -676,4 +677,94 @@ func Test_QuizStoreConcurrentQuizzesShareOneQuestionCopy(t *testing.T) {
 	if !reflect.DeepEqual(shared, expected) {
 		t.Errorf("the shared questions changed under concurrent use: got %+v, want %+v", shared, expected)
 	}
+}
+
+// assertIndexMatchesStore checks that the index lists exactly the stored, attributed
+// sessions' IDs under every group they belong to — no extras, no empty entries.
+func assertIndexMatchesStore(t *testing.T, store *QuizStore) {
+	t.Helper()
+
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+
+	want := map[string][]string{}
+	for _, session := range store.sessions {
+		for _, group := range groupsFor(session.address) {
+			want[group] = append(want[group], session.ID)
+		}
+	}
+
+	if len(store.byGroup) != len(want) {
+		t.Fatalf("index holds %d entries, want %d", len(store.byGroup), len(want))
+	}
+
+	for group, ids := range want {
+		got, ok := store.byGroup[group]
+		slices.Sort(ids)
+		if !ok {
+			t.Errorf("group %q is missing from the index", group)
+			continue
+		}
+		if sorted := slices.Clone(got); !slices.Equal(sorted, ids) {
+			t.Errorf("group %q lists %v, want %v", group, sorted, ids)
+		}
+	}
+}
+
+// Test_QuizStoreGroupIndexMatchesStore pins that the index stays in step with the
+// sessions map through every way sessions leave or join the store: creation (also
+// unattributed ones), expiry through Get, bulk cleanup, and eviction to make room.
+func Test_QuizStoreGroupIndexMatchesStore(t *testing.T) {
+	questions := []quiz.Question{{Prompt: "Pick a letter", CorrectAnswer: "a", Options: []string{"a", "b"}}}
+
+	store := &QuizStore{}
+	const alice = "198.51.100.1:5000"
+	const bob = "2001:db8::1"
+
+	for range 2 {
+		if _, err := store.NewSession(questions, alice); err != nil {
+			t.Fatalf("create for Alice: %v", err)
+		}
+	}
+	bobQuiz, err := store.NewSession(questions, bob)
+	if err != nil {
+		t.Fatalf("create for Bob: %v", err)
+	}
+	if _, err := store.NewSession(questions, ""); err != nil {
+		t.Fatalf("unattributed create: %v", err)
+	}
+	assertIndexMatchesStore(t, store)
+
+	// Expiry through Get and bulk cleanup take the sessions — and their index
+	// entries — out; a fresh creation afterwards starts clean.
+	bobQuiz.ExpiresAt = time.Now().Add(-time.Second)
+	if found, _ := store.Get(bobQuiz.ID); found != nil {
+		t.Fatal("Get() returned an expired session")
+	}
+	store.CleanupExpired(time.Now().Add(time.Hour))
+	assertIndexMatchesStore(t, store)
+	if len(store.sessions) != 0 || len(store.byGroup) != 0 {
+		t.Fatalf("cleanup left %d sessions and %d index entries behind", len(store.sessions), len(store.byGroup))
+	}
+
+	fresh, err := store.NewSession(questions, alice)
+	if err != nil {
+		t.Fatalf("create after cleanup: %v", err)
+	}
+	assertIndexMatchesStore(t, store)
+	if got, ok := store.Get(fresh.ID); !ok || got.ID != fresh.ID {
+		t.Error("the quiz created after cleanup is not reachable")
+	}
+
+	// Eviction: dropping the oldest finished quiz to make room unlists it too.
+	evicting := &QuizStore{MaxPerAddress: 1}
+	first, err := evicting.NewSession(questions, alice)
+	if err != nil {
+		t.Fatalf("eviction setup create: %v", err)
+	}
+	first.Quiz.SubmitAnswer(1, "a")
+	if _, err := evicting.NewSession(questions, alice); err != nil {
+		t.Fatalf("create that drops the finished quiz: %v", err)
+	}
+	assertIndexMatchesStore(t, evicting)
 }
