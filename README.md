@@ -174,7 +174,7 @@ flowchart TD
 
 ### Quiz lifecycle
 
-The quiz ID returned at creation is the only key to a quiz; it appears in every URL from then on. `GET /api/quizzes/{id}` shows the current state, `POST /api/quizzes/{id}/answers` submits an answer (400 for anything that is not one of the current options, 409 once the quiz is done), and `POST /api/quizzes/{id}/restart` starts over.
+The quiz ID returned at creation is the only key to a quiz; it appears in every URL from then on. `GET /api/quizzes/{id}` shows the current state, `POST /api/quizzes/{id}/answers` submits an answer for the question named by its `questionNumber` field (400 for anything that is not one of the current options, 409 once the quiz is done or when the number no longer matches the current question — a submission sent twice cannot skip a question), and `POST /api/quizzes/{id}/restart` starts over.
 
 ```mermaid
 stateDiagram-v2
