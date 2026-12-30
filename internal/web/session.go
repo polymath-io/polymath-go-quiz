@@ -22,7 +22,7 @@ const sessionTTL = 15 * time.Minute
 const cleanupInterval = time.Minute
 
 // DefaultMaxSessions is how many sessions a QuizStore holds at once unless MaxSessions says otherwise.
-const DefaultMaxSessions = 1000
+const DefaultMaxSessions = 10000
 
 // DefaultMaxQuizzesPerAddress is how many quizzes one client address may keep in
 // the store at once, finished or not, so that filling the store at the creation
