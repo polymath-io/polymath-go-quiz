@@ -1,9 +1,10 @@
 // The full quiz flow in a real browser: start, answer through to the end,
-// reload mid-quiz, restart, and the two ways an ID can fail to name a quiz.
-// Every test runs against the server playwright.config starts with the
-// embedded questions; valid answers always advance a question (only invalid
-// ones are rejected without advancing), so driving the first radio button on
-// each page gives a deterministic path from start to finish.
+// reload mid-quiz, restart, resending an answer whose reply was lost, and the
+// two ways an ID can fail to name a quiz. Every test runs against the server
+// playwright.config starts with the embedded questions; valid answers always
+// advance a question (only invalid ones are rejected without advancing), so
+// driving the first radio button on each page gives a deterministic path from
+// start to finish.
 
 const { test, expect } = require('@playwright/test');
 const { randomUUID } = require('node:crypto');
@@ -79,6 +80,53 @@ test('restart starts the quiz over at question one', async ({ page }) => {
 
   await expect(page).toHaveURL(url);
   await expect(page.locator('legend')).toContainText('Question 1 of');
+});
+
+test('a submission whose reply was lost does not skip a question', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Start quiz' }).click();
+  await expect(page.locator('legend')).toContainText('Question 1 of');
+
+  // Forward the first submission to the real server so it is processed, then
+  // reply with a gateway error: from the browser's point of view the answer
+  // was sent but its response never arrived. The page shows an error and the
+  // player presses Submit again, this time sending a question number that is
+  // already out of date.
+  let lost = false;
+  await page.route('**/api/quizzes/*/answers', async (route) => {
+    if (!lost) {
+      lost = true;
+      const request = route.request();
+      try {
+        await fetch(request.url(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: await request.postData(),
+        });
+      } catch {
+        // The server is unreachable; fall through to the lost reply below.
+      }
+      route.fulfill({ status: 504, contentType: 'text/plain', body: 'gateway timeout' });
+
+      return;
+    }
+
+    route.continue();
+  });
+
+  await page.locator('input[name="answer"]').first().check();
+  await page.getByRole('button', { name: 'Submit' }).click();
+  await expect(page.getByRole('alert')).toContainText('The request failed (504)');
+
+  // The second submission is stale and gets refused with 409, so the page
+  // fetches the quiz again instead of only showing an error — and it lands on
+  // question 2, exactly one step ahead.
+  await page.locator('input[name="answer"]').first().check();
+  await page.getByRole('button', { name: 'Submit' }).click();
+
+  await expect(page.locator('legend')).toContainText('Question 2 of');
+  // The 409 was handled by fetching the quiz, not by reporting an error.
+  await expect(page.getByRole('alert')).toBeEmpty();
 });
 
 test('an unknown but well-formed quiz ID says so and offers a new one', async ({ page }) => {
