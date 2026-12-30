@@ -89,46 +89,48 @@ func Test_APISubmitAnswer(t *testing.T) {
 	}{
 		{
 			name:       "correct answer moves on",
-			body:       `{"answer":"red"}`,
+			body:       `{"answer":"red","questionNumber":1}`,
 			wantStatus: http.StatusOK,
 			want:       wantState{phase: api.InProgress, number: 2, hasQuestion: true, last: wellDone},
 		},
 		{
 			name:       "answer is case-insensitive",
-			body:       `{"answer":"RED"}`,
+			body:       `{"answer":"RED","questionNumber":1}`,
 			wantStatus: http.StatusOK,
 			want:       wantState{phase: api.InProgress, number: 2, hasQuestion: true, last: wellDone},
 		},
 		{
 			name:       "wrong answer moves on",
-			body:       `{"answer":"blue"}`,
+			body:       `{"answer":"blue","questionNumber":1}`,
 			wantStatus: http.StatusOK,
 			want:       wantState{phase: api.InProgress, number: 2, hasQuestion: true, last: bestLuck},
 		},
 		{
 			name:       "last answer ends the quiz",
 			before:     []string{"red"},
-			body:       `{"answer":"white"}`,
+			body:       `{"answer":"white","questionNumber":2}`,
 			wantStatus: http.StatusOK,
 			want:       wantState{phase: api.Done, number: 2, last: bestLuck},
 		},
 		{
 			name:       "answer that is not an option",
-			body:       `{"answer":"green"}`,
+			body:       `{"answer":"green","questionNumber":1}`,
 			wantStatus: http.StatusBadRequest,
 			want:       initialState,
 		},
 		{
 			name:       "answer that is not an option keeps the last answer",
 			before:     []string{"red"},
-			body:       `{"answer":"green"}`,
+			body:       `{"answer":"green","questionNumber":2}`,
 			wantStatus: http.StatusBadRequest,
 			want:       wantState{phase: api.InProgress, number: 2, hasQuestion: true, last: wellDone},
 		},
 		{
-			name:       "answer after the quiz is done",
-			before:     []string{"red", "blue"},
-			body:       `{"answer":"blue"}`,
+			name:   "answer after the quiz is done",
+			before: []string{"red", "blue"},
+			// A resend of the second answer, for example one whose first reply
+			// was lost: the quiz is already done, so it is refused with 409.
+			body:       `{"answer":"blue","questionNumber":2}`,
 			wantStatus: http.StatusConflict,
 			want:       wantState{phase: api.Done, number: 2, last: wellDone},
 		},
@@ -156,6 +158,25 @@ func Test_APISubmitAnswer(t *testing.T) {
 			// Other quizzes are never affected.
 			assertState(t, getAPIQuiz(t, handler, bystander), initialState)
 		})
+	}
+}
+
+// Test_APISubmitRejectsMissingQuestionNumber pins that a submission without
+// the question number — or with the zero that names no question — is refused
+// with 400 and leaves the quiz untouched.
+func Test_APISubmitRejectsMissingQuestionNumber(t *testing.T) {
+	handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+	id := createAPIQuiz(t, handler)
+
+	for _, body := range []string{
+		`{"answer":"red"}`,
+		`{"answer":"red","questionNumber":0}`,
+	} {
+		response := apiRequest(handler, http.MethodPost, "/api/quizzes/"+id+"/answers", body)
+		assertAPIError(t, response, http.StatusBadRequest)
+		// The rejected submission changed nothing: the quiz still asks its first
+		// question and has never had an answer.
+		assertState(t, getAPIQuiz(t, handler, id), initialState)
 	}
 }
 
@@ -196,7 +217,7 @@ func Test_APIRejectsUnknownQuiz(t *testing.T) {
 		body   string
 	}{
 		{method: http.MethodGet, target: unknown},
-		{method: http.MethodPost, target: unknown + "/answers", body: `{"answer":"red"}`},
+		{method: http.MethodPost, target: unknown + "/answers", body: `{"answer":"red","questionNumber":1}`},
 		{method: http.MethodPost, target: unknown + "/restart"},
 	}
 
@@ -320,11 +341,12 @@ func createAPIQuizFrom(t *testing.T, handler http.Handler, remoteAddr string) st
 	return decodeState(t, response).Id
 }
 
-// submitAPIAnswers submits each answer and fails unless all are accepted.
+// submitAPIAnswers submits each answer in turn — the i-th for question i+1 —
+// and fails unless all are accepted.
 func submitAPIAnswers(t *testing.T, handler http.Handler, id string, answers []string) {
 	t.Helper()
-	for _, answer := range answers {
-		body, err := json.Marshal(api.SubmitAnswerRequest{Answer: answer})
+	for i, answer := range answers {
+		body, err := json.Marshal(api.SubmitAnswerRequest{QuestionNumber: int32(i + 1), Answer: answer})
 		if err != nil {
 			t.Fatalf("encode answer %q: %v", answer, err)
 		}

@@ -124,7 +124,7 @@ function questionView(state) {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const answer = new FormData(form).get("answer");
-    act(submit, () => submitAnswer(state.id, answer));
+    act(submit, () => submitAnswer(state.id, state.questionNumber, answer));
   });
 
   return form;
@@ -137,8 +137,10 @@ function doneView(state) {
   return el("div", {}, el("p", { textContent: "Quiz finished." }), restart);
 }
 
-async function submitAnswer(id, answer) {
-  show(await callAPI("POST", "/quizzes/" + encodeURIComponent(id) + "/answers", { answer }));
+// submitAnswer sends the answer for the question number on screen, so the
+// server can tell which question the answer is meant for.
+async function submitAnswer(id, questionNumber, answer) {
+  show(await callAPI("POST", "/quizzes/" + encodeURIComponent(id) + "/answers", { questionNumber, answer }));
 }
 
 async function restartQuiz(id) {

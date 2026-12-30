@@ -72,6 +72,16 @@ model QuizState {
 model SubmitAnswerRequest {
   /** One of the current question's options, compared case-insensitively. */
   answer: string;
+
+  /**
+   * The number of the question this answer is for, as shown to the player.
+   * A submission whose number does not match the quiz's current question is
+   * refused with 409 and changes nothing, so an answer that was sent twice —
+   * because its first reply never reached the browser — cannot skip a
+   * question.
+   */
+  @minValue(1)
+  questionNumber: int32;
 }
 
 model ErrorBody {
@@ -151,8 +161,10 @@ interface Quizzes {
   get(...QuizPath): QuizState | BadRequestError | NotFoundError | InternalServerError;
 
   /**
-   * Submit an answer to the current question. The response is the quiz state
-   * after the answer, including `lastAnswer`.
+   * Submit an answer to the current question, named by `questionNumber`. The
+   * response is the quiz state after the answer, including `lastAnswer`. A
+   * submission whose `questionNumber` is not the quiz's current question gets
+   * 409 and leaves the quiz unchanged.
    */
   @post
   @route("{quizId}/answers")

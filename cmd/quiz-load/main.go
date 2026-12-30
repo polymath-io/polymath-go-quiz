@@ -313,11 +313,13 @@ func (c *apiClient) create(ctx context.Context) (api.QuizState, error) {
 	})
 }
 
-// answer submits one answer and checks the quiz advanced by exactly one step,
-// or finished when the last question was answered.
-func (c *apiClient) answer(ctx context.Context, id string, previous int32, answer string) (api.QuizState, error) {
+// answer submits one answer for the question `number` names and checks the
+// quiz advanced by exactly one step, or finished when the last question was
+// answered. Sending the number of the question being answered is what lets the
+// server refuse a submission that raced ahead or repeated, with 409.
+func (c *apiClient) answer(ctx context.Context, id string, number int32, answer string) (api.QuizState, error) {
 	return c.call(ctx, "answer", http.MethodPost, "/api/quizzes/"+id+"/answers",
-		api.SubmitAnswerRequest{Answer: answer},
+		api.SubmitAnswerRequest{QuestionNumber: number, Answer: answer},
 		func(state api.QuizState) error {
 			if state.Id != id {
 				return errors.New("quiz id changed")
@@ -334,8 +336,8 @@ func (c *apiClient) answer(ctx context.Context, id string, previous int32, answe
 			if state.Phase != api.InProgress {
 				return fmt.Errorf("phase %q", state.Phase)
 			}
-			if state.QuestionNumber != previous+1 {
-				return fmt.Errorf("question number %d, want %d", state.QuestionNumber, previous+1)
+			if state.QuestionNumber != number+1 {
+				return fmt.Errorf("question number %d, want %d", state.QuestionNumber, number+1)
 			}
 			if state.Question == nil || len(state.Question.Options) == 0 {
 				return errors.New("next question missing")

@@ -52,14 +52,14 @@ var raceRequests = []raceRequest{
 	{
 		method:  http.MethodPost,
 		path:    "/answers",
-		body:    `{"answer":"red"}`,
+		body:    `{"answer":"red","questionNumber":1}`,
 		answer:  "red",
 		allowed: []int{http.StatusOK, http.StatusConflict},
 	},
 	{
 		method:  http.MethodPost,
 		path:    "/answers",
-		body:    `{"answer":"blue"}`,
+		body:    `{"answer":"blue","questionNumber":1}`,
 		answer:  "blue",
 		allowed: []int{http.StatusOK, http.StatusConflict},
 	},

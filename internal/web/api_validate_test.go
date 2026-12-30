@@ -24,7 +24,7 @@ func Test_APIValidatesRequests(t *testing.T) {
 	// padded is a valid answer padded with an extra property to exactly n
 	// bytes. The spec allows extra properties.
 	padded := func(n int) string {
-		const head, tail = `{"answer":"red","pad":"`, `"}`
+		const head, tail = `{"answer":"red","questionNumber":1,"pad":"`, `"}`
 		return head + strings.Repeat("x", n-len(head)-len(tail)) + tail
 	}
 
@@ -77,7 +77,7 @@ func Test_APIValidatesRequests(t *testing.T) {
 
 		// The content type of a body.
 		{name: "JSON with a charset", method: http.MethodPost, target: "/api/quizzes/{id}/answers",
-			contentType: "application/json; charset=utf-8", body: `{"answer":"red"}`, wantStatus: http.StatusOK},
+			contentType: "application/json; charset=utf-8", body: `{"answer":"red","questionNumber":1}`, wantStatus: http.StatusOK},
 		{name: "plain text body", method: http.MethodPost, target: "/api/quizzes/{id}/answers",
 			contentType: "text/plain", body: `{"answer":"red"}`,
 			wantStatus: http.StatusUnsupportedMediaType, wantMessage: "request body must be application/json"},
@@ -177,8 +177,8 @@ func Test_APIRejectedAnswerLeavesQuizUnchanged(t *testing.T) {
 // server, which the recorder-based tests skip, so its parsing of
 // Content-Length and Transfer-Encoding is covered too.
 func Test_APIBodyLimitOnRealServer(t *testing.T) {
-	answer := `{"answer":"red"}`
-	tooLarge := `{"answer":"red","pad":"` + strings.Repeat("x", maxAPIBodyBytes) + `"}`
+	answer := `{"answer":"red","questionNumber":1}`
+	tooLarge := `{"answer":"red","questionNumber":1,"pad":"` + strings.Repeat("x", maxAPIBodyBytes) + `"}`
 
 	tests := []struct {
 		name        string
