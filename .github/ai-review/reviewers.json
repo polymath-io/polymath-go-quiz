@@ -11,5 +11,11 @@
     "model": "z-ai/glm-5.3:free",
     "backups": ["nvidia/nemotron-3.5-super-vl:free"],
     "key_secret": "OPENROUTER_API_KEY"
+  },
+  "polyAI": {
+    "cli": "copilot",
+    "model": "auto",
+    "max_ai_credits": 50,
+    "key_secret": "COPILOT_GITHUB_TOKEN"
   }
 }

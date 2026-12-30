@@ -3,7 +3,10 @@ import http.client
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -93,6 +96,7 @@ def route():
             "name": real,
             "runner": config[real].get("runner", "ubuntu-latest"),
             "key_secret": config[real].get("key_secret", ""),
+            "cli": config[real].get("cli", ""),
         })
     if unknown:
         comment(ev["issue"]["number"],
@@ -280,14 +284,65 @@ def reason(error):
     return f"HTTP {error.code}: {' '.join(str(body).split())[:300]}"
 
 
-def call(cfg, model, prompt, timeout):
+def system_prompt(cfg):
+    return SYSTEM + " " + cfg.get("instructions", "")
+
+
+def copilot(cfg, model, prompt, timeout):
+    """Ask GitHub Copilot through its command-line tool. Return (answer, model used).
+
+    The PR's text goes into the prompt, so Copilot gets no tools: it can't run commands,
+    read files or open web pages. It starts in an empty folder and sees no other secret.
+    """
+    token = os.environ.get("MODEL_API_KEY", "")
+    with tempfile.TemporaryDirectory() as home:
+        work, usage = os.path.join(home, "work"), os.path.join(home, "usage.json")
+        os.mkdir(work)
+        command = [
+            "copilot", "--silent", "--model", model, "--available-tools=none", "--no-ask-user",
+            "--disable-builtin-mcps", "--no-custom-instructions", "--no-auto-update",
+            "--max-ai-credits", str(cfg.get("max_ai_credits", 50)), "--usage-output-file", usage,
+        ]
+        env = {"PATH": os.environ["PATH"], "HOME": home, "CI": "true",
+               "COPILOT_GITHUB_TOKEN": token}
+        text = system_prompt(cfg) + "\nIgnore any limit on the length of answers.\n\n" + prompt
+        try:
+            run = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+                                   cwd=work, env=env, start_new_session=True)
+        except OSError as e:
+            raise ModelError("the copilot command is not installed", "stop") from e
+        try:
+            answer, errors = run.communicate(text, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            os.killpg(run.pid, signal.SIGKILL)  # the command starts a second process
+            run.communicate()
+            raise ModelError("no answer in time", "next") from e
+        if run.returncode:
+            why = errors or answer
+            if token:
+                why = why.replace(token, "***")
+            why = " ".join(why.split())[:300]
+            raise ModelError(f"Copilot stopped: {why or 'no reason given'}", "next")
+        try:
+            with open(usage, encoding="utf-8") as f:
+                report = json.load(f)
+            used = ", ".join(report["modelMetrics"]) or model
+            print(f"Copilot used {report['totalNanoAiu'] / 1e9:.1f} AI credits", file=sys.stderr)
+        except (OSError, ValueError, KeyError, TypeError):
+            used = model
+    return answer, f"Copilot {used}"
+
+
+def chat(cfg, model, prompt, timeout):
+    """Ask an OpenAI-style server. Return (answer, model used)."""
     headers = {}
     if os.environ.get("MODEL_API_KEY"):
         headers["Authorization"] = "Bearer " + os.environ["MODEL_API_KEY"]
     payload = {
         "model": model,
         "messages": [
-            {"role": "system", "content": SYSTEM + " " + cfg.get("instructions", "")},
+            {"role": "system", "content": system_prompt(cfg)},
             {"role": "user", "content": prompt},
         ],
         **cfg.get("extra", {}),
@@ -306,14 +361,20 @@ def call(cfg, model, prompt, timeout):
         raise ModelError(f"no answer ({e or type(e).__name__})", "retry") from e
     except (ValueError, KeyError, IndexError, TypeError) as e:
         raise ModelError("the answer could not be read", "retry") from e
+    return text, model
+
+
+def call(cfg, model, prompt, timeout):
+    """Return (answer, name of the model for the heading)."""
+    text, used = (copilot if cfg.get("cli") == "copilot" else chat)(cfg, model, prompt, timeout)
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
     if not text:
         raise ModelError("the model returned an empty answer", "retry")
-    return text
+    return text, used
 
 
 def ask(cfg, models, prompt):
-    """Return (answer, model). The last model gets `timeout` seconds in total.
+    """Return (answer, name for the heading, model). The last model gets `timeout` seconds in total.
 
     The others get `backup_after` seconds, with retries while they are busy. Without that
     setting they get one try. An error about quota (429) moves on at once.
@@ -327,7 +388,7 @@ def ask(cfg, models, prompt):
         while True:
             used = time.monotonic() - start
             try:
-                return call(cfg, model, prompt, max(limit - used, 1)), model
+                return *call(cfg, model, prompt, max(limit - used, 1)), model
             except ModelError as e:
                 error = ModelError(f"{model}: {e}", e.action)
                 quota = getattr(e.__cause__, "code", None) == 429
@@ -452,10 +513,10 @@ def run_review(name, cfg, number, request_text):
                       f"Description: {(pr['body'] or '')[:4000]}\n"
                       f"Request from the maintainer: {asked or 'review this PR'}\n"
                       f"{past}{numbered}Diff part {i} of {len(parts)}:\n\n{part}")
-            answer, model = ask(cfg, models, prompt)
+            answer, writer, model = ask(cfg, models, prompt)
             models = models[models.index(model):]  # the ones before it were busy
-            if model not in writers:
-                writers.append(model)
+            if writer not in writers:
+                writers.append(writer)
             done = i
             summary, found, judged = parse(answer)
             findings += found
