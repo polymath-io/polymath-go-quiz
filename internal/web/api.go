@@ -156,7 +156,7 @@ func apiQuizURL(id string) string {
 
 func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizRequestObject) (api.CreateQuizResponseObject, error) {
 	session, err := s.store.NewSession(s.questions, clientAddressFromContext(ctx))
-	if errors.Is(err, ErrTooManyQuizzesPerAddress) {
+	if errors.Is(err, ErrTooManyQuizzesPerAddress) || errors.Is(err, ErrTooManyQuizzesPerIPv6_48) {
 		return api.CreateQuiz429JSONResponse{Message: "too many open quizzes; finish them or let them expire"}, nil
 	}
 	if errors.Is(err, ErrTooManySessions) {

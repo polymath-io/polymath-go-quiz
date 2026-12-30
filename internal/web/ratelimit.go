@@ -268,6 +268,18 @@ func clientAddressGroup(addr netip.Addr) string {
 	}
 }
 
+// ipv6_48Of returns the /48 subnet an address belongs to as a masked prefix
+// string, or "" for anything else. Addresses arrive exactly as clientAddressGroup
+// keys them: IPv6 clients as their masked /64 prefix; everything else has no /48.
+func ipv6_48Of(address string) string {
+	prefix, err := netip.ParsePrefix(address)
+	if err != nil || !prefix.Addr().Is6() {
+		return ""
+	}
+
+	return netip.PrefixFrom(prefix.Addr(), 48).Masked().String()
+}
+
 func fromTrustedProxy(trustedProxies []netip.Prefix, peer netip.Addr) bool {
 	for _, prefix := range trustedProxies {
 		if prefix.Contains(peer) {

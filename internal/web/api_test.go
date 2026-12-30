@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -661,4 +662,38 @@ func Test_APIFinishedQuizzesHoldSlotsAndOldestFinishedIsDropped(t *testing.T) {
 	submitAPIAnswers(t, totalHandler, a, []string{"red", "blue"})
 	full := apiRequestFrom(totalHandler, http.MethodPost, "/api/quizzes", "", "")
 	assertAPIError(t, full, http.StatusServiceUnavailable)
+}
+
+// Test_APIIPv6FortyEightCapAppliesBehindTrustedProxy pins that the /48 cap keys on
+// clientAddressGroup's prefix form: fifty visitors rotating inside one /48 behind a
+// trusted proxy fill its allowance; plain IPv4 traffic never touches it.
+func Test_APIIPv6FortyEightCapAppliesBehindTrustedProxy(t *testing.T) {
+	logged := captureLog(t)
+	handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions,
+		WithTrustedProxies([]string{"198.51.100.1"}))
+
+	createBehind := func(xff string) int {
+		request := httptest.NewRequest(http.MethodPost, "/api/quizzes", nil)
+		request.Header.Set("X-Forwarded-For", xff)
+		request.RemoteAddr = "198.51.100.1:1234"
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response.Code
+	}
+
+	for i := range 50 {
+		if code := createBehind(fmt.Sprintf("2001:db8:0:%d::1", i)); code != http.StatusCreated {
+			t.Fatalf("visitor %d in the subnet: status = %d, want %d", i, code, http.StatusCreated)
+		}
+	}
+
+	if code := createBehind("2001:db8:0:50::1"); code != http.StatusTooManyRequests {
+		t.Fatalf("51st visitor in the subnet: status = %d, want %d", code, http.StatusTooManyRequests)
+	}
+
+	createAPIQuizFrom(t, handler, "203.0.113.7:1234")
+
+	if strings.Contains(logged.String(), "2001:db8") {
+		t.Error("logs must not hold a client's address or network")
+	}
 }

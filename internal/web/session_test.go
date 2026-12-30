@@ -705,7 +705,9 @@ func assertIndexMatchesStore(t *testing.T, store *QuizStore) {
 			t.Errorf("group %q is missing from the index", group)
 			continue
 		}
-		if sorted := slices.Clone(got); !slices.Equal(sorted, ids) {
+		sorted := slices.Clone(got)
+		slices.Sort(sorted)
+		if !slices.Equal(sorted, ids) {
 			t.Errorf("group %q lists %v, want %v", group, sorted, ids)
 		}
 	}
@@ -719,7 +721,8 @@ func Test_QuizStoreGroupIndexMatchesStore(t *testing.T) {
 
 	store := &QuizStore{}
 	const alice = "198.51.100.1:5000"
-	const bob = "2001:db8::1"
+	// Bob's address uses clientAddressGroup's prefix form, covering his /64 and /48 groups.
+	const bob = "2001:db8:0:1::/64"
 
 	for range 2 {
 		if _, err := store.NewSession(questions, alice); err != nil {
@@ -767,4 +770,77 @@ func Test_QuizStoreGroupIndexMatchesStore(t *testing.T) {
 		t.Fatalf("create that drops the finished quiz: %v", err)
 	}
 	assertIndexMatchesStore(t, evicting)
+}
+
+// Test_QuizStoreLimitsQuizzesPerIPv6Subnet pins that one /48 — an allocation wide
+// enough for thousands of /64s — holds no more than its own allowance, and that
+// filling it never disturbs a live quiz in another subnet.
+func Test_QuizStoreLimitsQuizzesPerIPv6Subnet(t *testing.T) {
+	store := &QuizStore{MaxPerIPv6_48: 2}
+
+	alice, err := store.NewSession(apiTestQuestions, "2001:db8:0:1::/64")
+	if err != nil {
+		t.Fatalf("first visitor in the subnet: %v", err)
+	}
+	bob, err := store.NewSession(apiTestQuestions, "2001:db8:0:2::/64")
+	if err != nil {
+		t.Fatalf("second visitor in the subnet: %v", err)
+	}
+
+	// A third address inside the same /48 is refused while none has expired...
+	if _, err := store.NewSession(apiTestQuestions, "2001:db8:0:3::/64"); !errors.Is(err, ErrTooManyQuizzesPerIPv6_48) {
+		t.Fatalf("third visitor in the full subnet: err = %v, want ErrTooManyQuizzesPerIPv6_48", err)
+	}
+
+	// ...until one expires: the next creation drops that expired quiz instead...
+	bob.ExpiresAt = time.Now().Add(-time.Second)
+	if _, err := store.NewSession(apiTestQuestions, "2001:db8:0:3::/64"); err != nil {
+		t.Fatalf("create after the subnet had an expired quiz: %v", err)
+	}
+	if found, _ := store.Get(alice.ID); found == nil {
+		t.Error("the subnet's live quizzes were dropped to make room")
+	}
+
+	// ...and a visitor in another /48 is never blocked by a full one.
+	if _, err := store.NewSession(apiTestQuestions, "2001:db8:1::/64"); err != nil {
+		t.Fatalf("visitor in another subnet: %v", err)
+	}
+}
+
+// Test_QuizStoreFinishedVisitorCanJoinAFullSubnet pins that the per-address cap is
+// checked before the subnet one: a visitor already at her own limit can still make
+// room by dropping her oldest finished quiz — which frees a subnet slot too — even
+// when every other quiz in her /48 belongs to someone else and must stay.
+func Test_QuizStoreFinishedVisitorCanJoinAFullSubnet(t *testing.T) {
+	store := &QuizStore{MaxPerAddress: 2, MaxPerIPv6_48: 3}
+	const visitor = "2001:db8:0:9::/64"
+
+	first, err := store.NewSession(apiTestQuestions, visitor)
+	if err != nil {
+		t.Fatalf("visitor's first quiz: %v", err)
+	}
+	first.Quiz.SubmitAnswer(1, "red")
+	first.Quiz.SubmitAnswer(2, "blue")
+	second, err := store.NewSession(apiTestQuestions, visitor)
+	if err != nil {
+		t.Fatalf("visitor's second quiz: %v", err)
+	}
+	second.Quiz.SubmitAnswer(1, "red")
+	second.Quiz.SubmitAnswer(2, "blue")
+
+	// A stranger fills the subnet with a live, unfinished quiz nobody can drop.
+	neighbor, err := store.NewSession(apiTestQuestions, "2001:db8:0:8::/64")
+	if err != nil {
+		t.Fatalf("stranger's quiz: %v", err)
+	}
+
+	if _, err := store.NewSession(apiTestQuestions, visitor); err != nil {
+		t.Fatalf("visitor at her address cap with a full subnet: %v", err)
+	}
+	if found, _ := store.Get(first.ID); found != nil {
+		t.Error("the visitor's oldest finished quiz should have been the one dropped")
+	}
+	if found, _ := store.Get(neighbor.ID); found == nil {
+		t.Error("the stranger's live quiz was dropped to make room")
+	}
 }

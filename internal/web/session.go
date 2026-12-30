@@ -43,6 +43,16 @@ var ErrTooManySessions = errors.New("too many open quizzes")
 // A negative MaxPerAddress disables the limit.
 var ErrTooManyQuizzesPerAddress = errors.New("too many open quizzes from this address")
 
+// DefaultMaxQuizzesPerIPv6_48 is how many quizzes one IPv6 /48 subnet may hold in
+// the store at once, finished or not. A single allocation spans thousands of /64s,
+// so without it a visitor rotating addresses inside it could fill the store.
+const DefaultMaxQuizzesPerIPv6_48 = 50
+
+// ErrTooManyQuizzesPerIPv6_48 is returned by NewSession when the caller's subnet is
+// at its allowance and dropping its expired quizzes freed nothing. A negative
+// MaxPerIPv6_48 disables the limit.
+var ErrTooManyQuizzesPerIPv6_48 = errors.New("too many open quizzes from this IPv6 subnet")
+
 // Session associates a quiz with a unique session ID. The unexported address
 // remembers which client address opened it, so every quiz that address holds can
 // be found when its allowance is checked; createdAt records when the session
@@ -74,6 +84,10 @@ type QuizStore struct {
 	// the fields above, set it before first use: it is read without locking.
 	MaxPerAddress int
 
+	// MaxPerIPv6_48 caps how many quizzes one IPv6 /48 subnet may hold in the
+	// store at once, finished or not; negative means unlimited, zero the default.
+	MaxPerIPv6_48 int
+
 	mu sync.RWMutex
 	// sessions maps a session ID to its session; every change goes through
 	// addSessionLocked or removeSessionLocked so byGroup can never disagree.
@@ -87,11 +101,17 @@ type QuizStore struct {
 	byGroup map[string][]string
 }
 
-// groupsFor returns the index keys an address's quizzes are listed under: its
-// address as NewSession received it. An empty address is never indexed.
+// groupsFor returns the index keys an address's quizzes are listed under: its own
+// address, plus — for IPv6 clients, which clientAddressGroup keys by their masked
+// /64 prefix — the /48 subnet spanning thousands of such addresses. An empty
+// address is never indexed.
 func groupsFor(address string) []string {
 	if address == "" {
 		return nil
+	}
+
+	if subnet := ipv6_48Of(address); subnet != "" {
+		return []string{address, subnet}
 	}
 
 	return []string{address}
@@ -148,8 +168,9 @@ func (s *QuizStore) removeSessionLocked(id string) {
 // are dropped first and then its oldest finished one is removed to make room,
 // so a visitor who has finished everything can always start another quiz. It
 // returns ErrTooManyQuizzesPerAddress when nothing can be freed that way —
-// every stored quiz of the address is unfinished — and ErrTooManySessions when
-// the store is full even after expired sessions are removed.
+// every stored quiz of the address is unfinished — ErrTooManyQuizzesPerIPv6_48
+// when the caller's /48 subnet is full, and ErrTooManySessions when the store is
+// full even after expired sessions are removed.
 func (s *QuizStore) NewSession(questions []quiz.Question, address string) (*Session, error) {
 	if err := quiz.ValidateQuestions(questions); err != nil {
 		return nil, err
@@ -170,6 +191,16 @@ func (s *QuizStore) NewSession(questions []quiz.Question, address string) (*Sess
 	// cycling create-and-finish.
 	if address != "" && limitOrDefault(s.MaxPerAddress, DefaultMaxQuizzesPerAddress) > 0 {
 		if err := s.makeRoomForAddressLocked(address, now); err != nil {
+			return nil, err
+		}
+	}
+	// One allocation spans thousands of /64s, so rotating addresses inside one /48
+	// must not fill the store while each /64 still has room. Only that subnet's
+	// expired quizzes go first — never another subnet's live ones — and it is
+	// checked after the per-address cap so a visitor there can drop her oldest
+	// finished quiz, which frees a subnet slot too.
+	if address != "" && limitOrDefault(s.MaxPerIPv6_48, DefaultMaxQuizzesPerIPv6_48) > 0 {
+		if err := s.makeRoomForIPv6_48Locked(address, now); err != nil {
 			return nil, err
 		}
 	}
@@ -299,6 +330,27 @@ func (s *QuizStore) makeRoomForAddressLocked(address string, now time.Time) erro
 		"stored", len(s.byGroup[address]), "max", limit)
 
 	return ErrTooManyQuizzesPerAddress
+}
+
+// makeRoomForIPv6_48Locked brings an IPv6 client's /48 subnet under its allowance or
+// returns ErrTooManyQuizzesPerIPv6_48: only that subnet's expired quizzes are dropped,
+// never a live quiz of any other subnet. Must be called with s.mu held.
+func (s *QuizStore) makeRoomForIPv6_48Locked(address string, now time.Time) error {
+	subnet := ipv6_48Of(address)
+	limit := limitOrDefault(s.MaxPerIPv6_48, DefaultMaxQuizzesPerIPv6_48)
+	if len(s.byGroup[subnet]) < limit {
+		return nil
+	}
+
+	s.removeExpiredInGroupLocked(subnet, now)
+	if len(s.byGroup[subnet]) < limit {
+		return nil
+	}
+
+	slog.Warn("IPv6 /48 quiz allowance full; rejected new quiz",
+		"stored", len(s.byGroup[subnet]), "max", limit)
+
+	return ErrTooManyQuizzesPerIPv6_48
 }
 
 // removeExpiredInGroupLocked removes the expired sessions listed under group.
