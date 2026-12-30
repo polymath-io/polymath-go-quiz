@@ -4,7 +4,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -620,5 +622,58 @@ func Test_QuizStoreNeverEvictsUnfinishedQuizzesToMakeRoom(t *testing.T) {
 	}
 	if _, status := got.Quiz.Snapshot(); status.Phase != quiz.QuizPhasePending {
 		t.Errorf("restarted quiz phase = %q, want Pending", status.Phase)
+	}
+}
+
+// Test_QuizStoreConcurrentQuizzesShareOneQuestionCopy pins that every quiz
+// built from one slice reads that same copy — there is no per-quiz duplication —
+// and that many quizzes answering, finishing and restarting concurrently never
+// write anything into it. Run with -race to catch accidental writes.
+func Test_QuizStoreConcurrentQuizzesShareOneQuestionCopy(t *testing.T) {
+	shared := []quiz.Question{
+		{Prompt: "first color?", CorrectAnswer: "red", Options: []string{"blue", "white", "red"}},
+		{Prompt: "second color?", CorrectAnswer: "blue", Options: []string{"blue", "white", "red"}},
+	}
+	expected := quiz.Clone(shared)
+
+	const workers = 64
+	var store QuizStore
+
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+
+			session, err := store.NewSession(shared, fmt.Sprintf("198.51.100.%d:5000", w))
+			if err != nil {
+				errCh <- fmt.Errorf("worker %d: create session: %w", w, err)
+				return
+			}
+
+			// Every quiz reads the caller's slice itself, not a copy of it.
+			if len(session.Quiz.Spec.Questions) > 0 &&
+				&session.Quiz.Spec.Questions[0] != &shared[0] {
+				errCh <- fmt.Errorf("worker %d: quiz does not share the caller's questions", w)
+				return
+			}
+
+			for range 4 {
+				for q := range len(shared) {
+					session.Quiz.SubmitAnswer(q+1, shared[q].CorrectAnswer)
+				}
+				session.Quiz.Restart()
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Error(err)
+	}
+
+	if !reflect.DeepEqual(shared, expected) {
+		t.Errorf("the shared questions changed under concurrent use: got %+v, want %+v", shared, expected)
 	}
 }

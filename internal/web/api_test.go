@@ -181,6 +181,27 @@ func Test_APISubmitRejectsMissingQuestionNumber(t *testing.T) {
 	}
 }
 
+// Test_APIHandlerKeepsItsOwnCopyOfQuestions pins that the handler copies the
+// questions once when it is created: mutating the caller's slice afterwards — a
+// live view would serve it — changes no quiz the server hands out.
+func Test_APIHandlerKeepsItsOwnCopyOfQuestions(t *testing.T) {
+	questions := quiz.Clone(apiTestQuestions)
+	handler := newTestAPIHandler(t, &QuizStore{}, questions)
+
+	questions[0].Prompt = "hacked prompt"
+	questions[0].CorrectAnswer = "green"
+	questions[0].Options[0] = "orange"
+	questions[1].CorrectAnswer = "white"
+
+	id := createAPIQuiz(t, handler)
+	assertState(t, getAPIQuiz(t, handler, id), initialState)
+
+	// "red" and "blue" were the correct answers when the handler was created,
+	// so both are still judged right even though the caller's slice now says otherwise.
+	submitAPIAnswers(t, handler, id, []string{"red", "blue"})
+	assertState(t, getAPIQuiz(t, handler, id), wantState{phase: api.Done, number: 2, last: wellDone})
+}
+
 func Test_APIRestartQuiz(t *testing.T) {
 	tests := []struct {
 		name   string
