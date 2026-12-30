@@ -198,7 +198,7 @@ func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRe
 		return api.SubmitAnswer400JSONResponse{Message: "request body is required"}, nil
 	}
 
-	outcome := session.Quiz.SubmitAnswer(request.Body.Answer)
+	outcome := session.Quiz.SubmitAnswer(int(request.Body.QuestionNumber), request.Body.Answer)
 	switch outcome.Result {
 	case quiz.SubmitAccepted:
 		// Finishing a quiz needs no store bookkeeping: the finished quiz stays in
@@ -213,6 +213,10 @@ func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRe
 		return api.SubmitAnswer400JSONResponse{Message: "answer must be one of the current question's options"}, nil
 	case quiz.SubmitDone:
 		return api.SubmitAnswer409JSONResponse{Message: "quiz is already done; restart it to play again"}, nil
+	case quiz.SubmitStaleQuestion:
+		// The answer named a question the quiz has moved past (or not yet
+		// reached), so it was refused without changing anything.
+		return api.SubmitAnswer409JSONResponse{Message: "that answer is not for the current question; reload the quiz"}, nil
 	case quiz.SubmitNoQuestion:
 		return nil, fmt.Errorf("submit answer: no current question at index %d", outcome.Status.CurrentQuestion)
 	default:

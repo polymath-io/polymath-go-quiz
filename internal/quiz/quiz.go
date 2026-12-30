@@ -165,6 +165,11 @@ const (
 	SubmitDone
 	SubmitNoQuestion
 	SubmitInvalidOption
+	// SubmitStaleQuestion means the submission named a question other than the
+	// one the quiz is asking now, so nothing changed. It happens when an answer
+	// is sent twice — because its first reply never reached the browser — or
+	// when two submissions race and only the first can be the current one.
+	SubmitStaleQuestion
 )
 
 // SubmitOutcome describes a submission. Spec and Status are the quiz state
@@ -176,7 +181,13 @@ type SubmitOutcome struct {
 	Status QuizStatus
 }
 
-func (q *Quiz) SubmitAnswer(answer string) SubmitOutcome {
+// SubmitAnswer judges questionNumber's answer, under the quiz mutex. The
+// submission is only accepted when it names the question the quiz is asking
+// now; an answer for another question — a repeated send whose first reply was
+// lost, or a race between two submissions — is refused with
+// SubmitStaleQuestion and leaves the quiz untouched, so it cannot skip a
+// question.
+func (q *Quiz) SubmitAnswer(questionNumber int, answer string) SubmitOutcome {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -185,6 +196,9 @@ func (q *Quiz) SubmitAnswer(answer string) SubmitOutcome {
 	}
 	if q.Status.CurrentQuestion < 0 || q.Status.CurrentQuestion >= len(q.Spec.Questions) {
 		return q.outcome(SubmitNoQuestion)
+	}
+	if questionNumber != q.Status.CurrentQuestion+1 {
+		return q.outcome(SubmitStaleQuestion)
 	}
 
 	question := q.Spec.Questions[q.Status.CurrentQuestion]

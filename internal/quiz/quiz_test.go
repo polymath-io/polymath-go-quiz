@@ -117,6 +117,7 @@ func Test_SubmitAnswerReturnsResultingState(t *testing.T) {
 		name             string
 		questions        []Question
 		prior            []string
+		number           int // the question number the submission names
 		answer           string
 		wantResult       SubmitResult
 		wantQuestion     int
@@ -127,6 +128,7 @@ func Test_SubmitAnswerReturnsResultingState(t *testing.T) {
 		{
 			name:             "correct answer advances",
 			questions:        colorQuestions(),
+			number:           1,
 			answer:           "RED",
 			wantResult:       SubmitAccepted,
 			wantQuestion:     1,
@@ -138,6 +140,7 @@ func Test_SubmitAnswerReturnsResultingState(t *testing.T) {
 			name:             "incorrect answer on the last question finishes",
 			questions:        colorQuestions(),
 			prior:            []string{"red"},
+			number:           2,
 			answer:           "dog",
 			wantResult:       SubmitAccepted,
 			wantQuestion:     1,
@@ -148,6 +151,7 @@ func Test_SubmitAnswerReturnsResultingState(t *testing.T) {
 		{
 			name:             "invalid option leaves the state unchanged",
 			questions:        colorQuestions(),
+			number:           1,
 			answer:           "green",
 			wantResult:       SubmitInvalidOption,
 			wantQuestion:     0,
@@ -159,6 +163,7 @@ func Test_SubmitAnswerReturnsResultingState(t *testing.T) {
 			name:             "answer after the quiz is done is not accepted",
 			questions:        colorQuestions()[:1],
 			prior:            []string{"blue"},
+			number:           1,
 			answer:           "red",
 			wantResult:       SubmitDone,
 			wantQuestion:     0,
@@ -169,6 +174,7 @@ func Test_SubmitAnswerReturnsResultingState(t *testing.T) {
 		{
 			name:             "quiz without questions has no current question",
 			questions:        nil,
+			number:           1,
 			answer:           "red",
 			wantResult:       SubmitNoQuestion,
 			wantQuestion:     0,
@@ -180,11 +186,13 @@ func Test_SubmitAnswerReturnsResultingState(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			q := New(tt.questions)
-			for _, answer := range tt.prior {
-				q.SubmitAnswer(answer)
+			for i, answer := range tt.prior {
+				if outcome := q.SubmitAnswer(i+1, answer); outcome.Result != SubmitAccepted {
+					t.Fatalf("prior answer %q: result = %v, want accepted", answer, outcome.Result)
+				}
 			}
 
-			got := q.SubmitAnswer(tt.answer)
+			got := q.SubmitAnswer(tt.number, tt.answer)
 
 			if got.Result != tt.wantResult {
 				t.Errorf("Result = %v, want %v", got.Result, tt.wantResult)
@@ -210,10 +218,36 @@ func Test_SubmitAnswerReturnsResultingState(t *testing.T) {
 	}
 }
 
+// Test_SubmitAnswerRejectsStaleQuestionNumber pins that an answer naming a
+// question other than the current one is refused without changing anything: a
+// repeated send — because its first reply never reached the browser — or a race
+// between two submissions can no longer skip a question.
+func Test_SubmitAnswerRejectsStaleQuestionNumber(t *testing.T) {
+	q := New(colorQuestions())
+
+	got := q.SubmitAnswer(2, "red") // names question 2 while the quiz is still on question 1
+
+	if got.Result != SubmitStaleQuestion {
+		t.Fatalf("Result = %v, want SubmitStaleQuestion", got.Result)
+	}
+	if got.Status.CurrentQuestion != 0 || got.Status.Phase != QuizPhasePending || got.Spec.SubmissionId != 0 {
+		t.Errorf("state after the stale submission = (question %d, %s, submission %d), want untouched",
+			got.Status.CurrentQuestion, got.Status.Phase, got.Spec.SubmissionId)
+	}
+	if got.Status.LastAnswer != nil {
+		t.Errorf("LastAnswer = %+v, want nil", got.Status.LastAnswer)
+	}
+
+	// The quiz still accepts the answer for its real question afterwards.
+	if outcome := q.SubmitAnswer(1, "red"); outcome.Result != SubmitAccepted {
+		t.Errorf("submission after the stale one: result = %v, want accepted", outcome.Result)
+	}
+}
+
 func Test_RestartReturnsResetState(t *testing.T) {
 	q := New(colorQuestions())
-	q.SubmitAnswer("red")
-	q.SubmitAnswer("cat")
+	q.SubmitAnswer(1, "red")
+	q.SubmitAnswer(2, "cat")
 
 	spec, status := q.Restart()
 
@@ -227,7 +261,7 @@ func Test_RestartReturnsResetState(t *testing.T) {
 
 func Test_StateCopiesLastAnswer(t *testing.T) {
 	q := New(colorQuestions())
-	outcome := q.SubmitAnswer("red")
+	outcome := q.SubmitAnswer(1, "red")
 	outcome.Status.LastAnswer.Correct = false
 
 	_, status := q.Snapshot()

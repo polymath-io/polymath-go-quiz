@@ -72,6 +72,13 @@ func Test_APIResponsesMatchSpec(t *testing.T) {
 			body: `{"questionNumber":1}`, contentType: json, wantStatus: http.StatusBadRequest},
 		{name: "answer an unknown quiz", method: http.MethodPost, target: "/api/quizzes/" + unknown + "/answers",
 			body: `{"answer":"red","questionNumber":1}`, contentType: json, wantStatus: http.StatusNotFound},
+		{name: "answer with a stale question number", method: http.MethodPost, target: "/api/quizzes/{id}/answers",
+			body: `{"answer":"red","questionNumber":2}`, contentType: json, wantStatus: http.StatusConflict},
+		// The stale check comes first, so an answer that is for a question the
+		// quiz has moved past and is not even an option gets 409, not 400.
+		{name: "answer with a stale question number and an invalid option", method: http.MethodPost,
+			target: "/api/quizzes/{id}/answers",
+			body:   `{"answer":"green","questionNumber":2}`, contentType: json, wantStatus: http.StatusConflict},
 		{name: "answer a finished quiz",
 			prepare: func(t *testing.T, h http.Handler, _ *QuizStore, id string) {
 				submitAPIAnswers(t, h, id, []string{"red", "blue"})

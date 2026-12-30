@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"quiz.com/internal/api"
@@ -355,6 +356,65 @@ func submitAPIAnswers(t *testing.T, handler http.Handler, id string, answers []s
 			t.Fatalf("answer %q status = %d, want %d; body %s", answer, response.Code, http.StatusOK, response.Body)
 		}
 	}
+}
+
+// Test_APISubmitSameAnswerTwice pins that resending an accepted answer is
+// refused with 409 and changes nothing: the quiz stays on the question after
+// the one that was already answered, so a repeated send — because its first
+// reply never reached the browser — cannot skip a question.
+func Test_APISubmitSameAnswerTwice(t *testing.T) {
+	handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+	id := createAPIQuiz(t, handler)
+
+	first := apiRequest(handler, http.MethodPost, "/api/quizzes/"+id+"/answers", `{"answer":"red","questionNumber":1}`)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first submission status = %d, want %d; body %s", first.Code, http.StatusOK, first.Body)
+	}
+
+	second := apiRequest(handler, http.MethodPost, "/api/quizzes/"+id+"/answers", `{"answer":"red","questionNumber":1}`)
+	assertAPIError(t, second, http.StatusConflict)
+
+	// The quiz did not move: it is still on question 2 with the first answer's
+	// result as its last one.
+	assertState(t, getAPIQuiz(t, handler, id), wantState{phase: api.InProgress, number: 2, hasQuestion: true, last: wellDone})
+}
+
+// Test_APIConcurrentDuplicateAnswers races the same submission from many
+// goroutines at once. Run with -race: the quiz mutex must let exactly one of
+// them through — the rest see a question number that is no longer current and
+// are refused with 409 without changing anything.
+func Test_APIConcurrentDuplicateAnswers(t *testing.T) {
+	const workers = 16
+
+	handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+	id := createAPIQuiz(t, handler)
+
+	statuses := make([]int, workers)
+	var wg sync.WaitGroup
+	for worker := range workers {
+		wg.Go(func() {
+			response := apiRequest(handler, http.MethodPost, "/api/quizzes/"+id+"/answers", `{"answer":"red","questionNumber":1}`)
+			statuses[worker] = response.Code
+		})
+	}
+	wg.Wait()
+
+	accepted := 0
+	for _, status := range statuses {
+		switch status {
+		case http.StatusOK:
+			accepted++
+		case http.StatusConflict:
+		default:
+			t.Errorf("duplicate submission status = %d, want 200 or 409", status)
+		}
+	}
+	if accepted != 1 {
+		t.Errorf("concurrent duplicate submissions: %d got 200, want exactly 1", accepted)
+	}
+
+	// Exactly one answer landed: the quiz is on question 2 with that result.
+	assertState(t, getAPIQuiz(t, handler, id), wantState{phase: api.InProgress, number: 2, hasQuestion: true, last: wellDone})
 }
 
 func getAPIQuiz(t *testing.T, handler http.Handler, id string) api.QuizState {
