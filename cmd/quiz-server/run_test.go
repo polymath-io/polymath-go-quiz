@@ -350,13 +350,17 @@ func TestRunCapsOpenConnections(t *testing.T) {
 // reports shutting down — including its metrics endpoint, so monitoring still
 // sees the drain — before run returns cleanly.
 func TestRunKeepsServingThroughShutdownDelay(t *testing.T) {
-	srv := startServer(t, "-addr", reservePort(t), "-metrics-addr", reservePort(t), "-shutdown-delay", "1s")
+	srv := startServer(t, "-addr", reservePort(t), "-metrics-addr", reservePort(t), "-shutdown-delay", "3s")
 
 	srv.cancel()
+	cancelledAt := time.Now()
 
-	// Well inside the one-second delay: new connections are still accepted.
+	// Well inside the three-second delay: new connections are still accepted.
+	// The window stops at half the delay on purpose — even if an iteration
+	// overruns it by both of its 250 ms request timeouts, there is still room
+	// for the deterministic check below well before the server shuts down.
 	client := &http.Client{Timeout: 250 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}}
-	drainEnd := time.Now().Add(600 * time.Millisecond)
+	drainEnd := cancelledAt.Add(1500 * time.Millisecond)
 	sawReadyz, sawMetrics := false, false
 	for time.Now().Before(drainEnd) {
 		if resp, err := client.Get(srv.baseURL + "/readyz"); err == nil {
@@ -379,9 +383,9 @@ func TestRunKeepsServingThroughShutdownDelay(t *testing.T) {
 		t.Error("the metrics endpoint stopped serving during the drain")
 	}
 
-	// A deterministic version of the same promise: halfway through the delay
+	// A deterministic version of the same promise: midway through the delay
 	// the server must still be fully healthy for new visitors — a build that
-	// ignored the delay is already shut down by now.
+	// ignored the delay would already be shut down by now.
 	midResp, midErr := client.Get(srv.baseURL + "/healthz")
 	if midErr != nil {
 		t.Fatalf("server stopped answering /healthz %v into the shutdown delay", midErr)
