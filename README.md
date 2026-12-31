@@ -95,6 +95,7 @@ The server listens on `:8083`; open <http://localhost:8083/> in a browser. Usefu
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `-addr` | `:8083` | Address to listen on, a host:port pair; useful for running more than one server side by side |
+| `-log-format` | `text` | Log output format: `text` keeps the plain lines the server writes today, `json` writes JSON lines on stderr so a log collector can search them |
 | `-questions` | embedded questions | Path to a YAML questions file to load instead of the embedded set |
 | `-create-rate-limit` | 5 | Quiz creations per second per client address; zero or less disables limiting |
 | `-trusted-proxy` | none | Comma-separated IPs or CIDRs of reverse proxies whose `X-Forwarded-For` header is honored. Clients can forge that header, so trust it only for a real reverse proxy in front of the app — and list every hop between client and server, including the load balancer's own address: each listed entry is skipped while the header is scanned from its right end, and the first unlisted entry identifies the visitor for every per-client limit |

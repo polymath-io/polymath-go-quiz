@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -25,6 +26,8 @@ func main() {
 		slog.Error("could not parse server settings", "err", err)
 		os.Exit(2)
 	}
+
+	applyLogFormat(cfg.logFormat, os.Stderr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -122,4 +125,13 @@ func sourceName(questionsPath string) string {
 	}
 
 	return questionsPath
+}
+
+// applyLogFormat switches the default logger to JSON lines written to out
+// when format is "json", before any normal log line. Any other format leaves
+// the current default logger — and its output — untouched.
+func applyLogFormat(format string, out io.Writer) {
+	if format == "json" {
+		slog.SetDefault(slog.New(slog.NewJSONHandler(out, nil)))
+	}
 }

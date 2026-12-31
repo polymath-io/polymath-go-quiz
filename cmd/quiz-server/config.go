@@ -30,6 +30,7 @@ type config struct {
 	maxQuizzesPerIPv6_48     int
 	maxConnections           int
 	maxConnectionsPerAddress int
+	logFormat                string
 }
 
 // parseConfig parses args into a config. The flag set uses ContinueOnError so
@@ -50,6 +51,7 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (c
 	fs.IntVar(&cfg.maxConnections, "max-connections", defaultMaxConnections, "cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap.")
 	fs.IntVar(&cfg.maxConnectionsPerAddress, "max-connections-per-address", web.DefaultMaxConnectionsPerAddress, "cap on connections one client address may hold open at once; raise it where many visitors share one source address (NAT, offices). Zero or less removes the per-address cap.")
 	fs.StringVar(&cfg.addr, "addr", defaultListenAddr, "address to listen on, a host:port pair such as :8083 or 127.0.0.1:9090")
+	fs.StringVar(&cfg.logFormat, "log-format", "text", "log output format: \"text\" keeps the default logger's plain lines, \"json\" writes JSON lines on stderr")
 
 	// Every flag also has a QUIZ_ environment variable (name in capitals, -
 	// replaced by _), applied before parsing so flags still win; an empty
@@ -75,6 +77,9 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (c
 	}
 	if rest := fs.Args(); len(rest) > 0 {
 		return cfg, fmt.Errorf("unexpected arguments: %s", strings.Join(rest, " "))
+	}
+	if cfg.logFormat != "text" && cfg.logFormat != "json" {
+		return cfg, fmt.Errorf(`-log-format must be "text" or "json", got %q`, cfg.logFormat)
 	}
 
 	return cfg, nil

@@ -26,6 +26,7 @@ func Test_ParseConfigDefaults(t *testing.T) {
 		maxQuizzesPerIPv6_48:     web.DefaultMaxQuizzesPerIPv6_48,
 		maxConnections:           defaultMaxConnections,
 		maxConnectionsPerAddress: web.DefaultMaxConnectionsPerAddress,
+		logFormat:                "text",
 	}
 
 	cfg, err := parseConfig(nil, envFrom(nil), &out)
@@ -76,6 +77,7 @@ func Test_ParseConfigErrors(t *testing.T) {
 		{name: "bad value from a variable names the variable", env: map[string]string{"QUIZ_MAX_SESSIONS": "abc"}, want: "QUIZ_MAX_SESSIONS"},
 		{name: "unknown flag", args: []string{"-nope"}},
 		{name: "unexpected positional argument", args: []string{"extra"}, want: "unexpected arguments"},
+		{name: "bad log format", args: []string{"-log-format", "spool"}, want: "-log-format"},
 	}
 
 	for _, tt := range tests {
