@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -342,6 +343,45 @@ func TestRunCapsOpenConnections(t *testing.T) {
 	}
 	if !strings.Contains(string(buf), "200 OK") {
 		t.Errorf("served response = %q, want 200 OK", string(buf))
+	}
+}
+
+// holdConnection opens a connection to addr that keeps its slot. A drop is
+// retried, because the readiness probe's connection may still be closing.
+func holdConnection(t *testing.T, addr string) {
+	t.Helper()
+
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		conn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dialing the held connection: %v", err)
+		}
+		conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		if _, err := conn.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Cleanup(func() { conn.Close() })
+			return
+		}
+		conn.Close()
+	}
+	t.Fatal("no connection could be held open")
+}
+
+// TestRunCapsConnectionsPerAddress checks that a second connection from one
+// address is dropped, unless that address is a trusted proxy.
+func TestRunCapsConnectionsPerAddress(t *testing.T) {
+	for _, proxy := range []string{"", "127.0.0.1"} {
+		t.Run("trusted-proxy="+proxy, func(t *testing.T) {
+			srv := startServer(t, "-addr", reservePort(t), "-max-connections-per-address", "1", "-trusted-proxy", proxy)
+			holdConnection(t, strings.TrimPrefix(srv.baseURL, "http://"))
+
+			resp, err := testClient.Get(srv.baseURL + "/healthz")
+			if err == nil {
+				resp.Body.Close()
+			}
+			if served := err == nil; served != (proxy != "") {
+				t.Errorf("second connection served = %v (error %v), want %v", served, err, proxy != "")
+			}
+		})
 	}
 }
 
