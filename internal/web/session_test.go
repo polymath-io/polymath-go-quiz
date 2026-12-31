@@ -807,40 +807,31 @@ func Test_QuizStoreLimitsQuizzesPerIPv6Subnet(t *testing.T) {
 	}
 }
 
-// Test_QuizStoreFinishedVisitorCanJoinAFullSubnet pins that the per-address cap is
-// checked before the subnet one: a visitor already at her own limit can still make
-// room by dropping her oldest finished quiz — which frees a subnet slot too — even
-// when every other quiz in her /48 belongs to someone else and must stay.
+// Test_QuizStoreFinishedVisitorCanJoinAFullSubnet pins that a visitor in a full /48
+// makes room with their own oldest finished quiz, at their address cap or below it,
+// and never with a neighbour's.
 func Test_QuizStoreFinishedVisitorCanJoinAFullSubnet(t *testing.T) {
-	store := &QuizStore{MaxPerAddress: 2, MaxPerIPv6_48: 3}
-	const visitor = "2001:db8:0:9::/64"
+	for _, perAddress := range []int{1, 10} {
+		store := &QuizStore{MaxPerAddress: perAddress, MaxPerIPv6_48: 2}
+		sessions := map[string]*Session{}
+		for _, address := range []string{"2001:db8:0:8::/64", "2001:db8:0:9::/64"} {
+			session, err := store.NewSession(apiTestQuestions, address)
+			if err != nil {
+				t.Fatalf("create for %s: %v", address, err)
+			}
+			session.Quiz.SubmitAnswer(1, "red")
+			session.Quiz.SubmitAnswer(2, "blue")
+			sessions[address] = session
+		}
 
-	first, err := store.NewSession(apiTestQuestions, visitor)
-	if err != nil {
-		t.Fatalf("visitor's first quiz: %v", err)
-	}
-	first.Quiz.SubmitAnswer(1, "red")
-	first.Quiz.SubmitAnswer(2, "blue")
-	second, err := store.NewSession(apiTestQuestions, visitor)
-	if err != nil {
-		t.Fatalf("visitor's second quiz: %v", err)
-	}
-	second.Quiz.SubmitAnswer(1, "red")
-	second.Quiz.SubmitAnswer(2, "blue")
-
-	// A stranger fills the subnet with a live, unfinished quiz nobody can drop.
-	neighbor, err := store.NewSession(apiTestQuestions, "2001:db8:0:8::/64")
-	if err != nil {
-		t.Fatalf("stranger's quiz: %v", err)
-	}
-
-	if _, err := store.NewSession(apiTestQuestions, visitor); err != nil {
-		t.Fatalf("visitor at her address cap with a full subnet: %v", err)
-	}
-	if found, _ := store.Get(first.ID); found != nil {
-		t.Error("the visitor's oldest finished quiz should have been the one dropped")
-	}
-	if found, _ := store.Get(neighbor.ID); found == nil {
-		t.Error("the stranger's live quiz was dropped to make room")
+		if _, err := store.NewSession(apiTestQuestions, "2001:db8:0:9::/64"); err != nil {
+			t.Errorf("address cap %d: finished visitor in a full subnet: %v", perAddress, err)
+		}
+		if _, ok := store.Get(sessions["2001:db8:0:9::/64"].ID); ok {
+			t.Errorf("address cap %d: the visitor's finished quiz was kept", perAddress)
+		}
+		if _, ok := store.Get(sessions["2001:db8:0:8::/64"].ID); !ok {
+			t.Errorf("address cap %d: the neighbour's quiz was dropped", perAddress)
+		}
 	}
 }
