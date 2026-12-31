@@ -74,20 +74,35 @@ func (m *Metrics) Middleware(next http.Handler) http.Handler {
 		route := new(string)
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		labelled := r.WithContext(context.WithValue(r.Context(), routeKey{}, route))
-		next.ServeHTTP(sw, labelled)
 
-		name := *route
-		if name == "" {
-			// Nothing named the request: fall back to the pattern the muxes below
-			// matched and recorded on the request we passed down, or "other".
-			name = labelled.Pattern
-			if name == "" {
-				name = "other"
+		// One defer so a panicking handler is still measured: net/http recovers,
+		// logs and closes the connection without answering, so 500 stands in for
+		// that server-side failure — then re-panic so it keeps doing so.
+		defer func() {
+			p := recover()
+			if p != nil && !sw.wroteHeader {
+				sw.status = http.StatusInternalServerError
 			}
-		}
 
-		m.requests.WithLabelValues(name, strconv.Itoa(sw.status)).Inc()
-		m.duration.WithLabelValues(name).Observe(time.Since(start).Seconds())
+			name := *route
+			if name == "" {
+				// Nothing named the request: fall back to the pattern the muxes below
+				// matched and recorded on the request we passed down, or "other".
+				name = labelled.Pattern
+				if name == "" {
+					name = "other"
+				}
+			}
+
+			m.requests.WithLabelValues(name, strconv.Itoa(sw.status)).Inc()
+			m.duration.WithLabelValues(name).Observe(time.Since(start).Seconds())
+
+			if p != nil {
+				panic(p)
+			}
+		}()
+
+		next.ServeHTTP(sw, labelled)
 	})
 }
 

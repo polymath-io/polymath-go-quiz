@@ -202,3 +202,33 @@ func TestMetricsImplicitStatusWins(t *testing.T) {
 		t.Errorf("implicit 200 mislabelled: %v", series)
 	}
 }
+
+// TestMetricsCountsPanickedRequests proves a panicking handler is still measured:
+// net/http recovers, logs and closes the connection without answering, so record
+// 500 as the server-side outcome and keep the panic propagating to it.
+func TestMetricsCountsPanickedRequests(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	metrics, err := NewMetrics(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Pattern = "GET /{$}"
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("panic did not propagate out of the middleware")
+			}
+		}()
+		metrics.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			panic("boom")
+		})).ServeHTTP(httptest.NewRecorder(), r)
+	}()
+
+	// Counter and duration share one defer, so recording the counter covers both.
+	if series := requestSeries(t, reg); series["route=GET /{$} status=500"] != 1 {
+		t.Errorf("panicked request not recorded as 500: %v", series)
+	}
+}
