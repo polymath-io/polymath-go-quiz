@@ -58,7 +58,7 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (c
 	fs.DurationVar(&cfg.shutdownDelay, "shutdown-delay", 0, "how long to keep serving after the first SIGTERM or SIGINT while /readyz reports shutting down; zero shuts down immediately")
 	fs.StringVar(&cfg.addr, "addr", defaultListenAddr, "address to listen on, a host:port pair such as :8083 or 127.0.0.1:9090")
 	fs.StringVar(&cfg.logFormat, "log-format", "text", "log output format: \"text\" keeps the default logger's plain lines, \"json\" writes JSON lines on stderr")
-	fs.StringVar(&cfg.metricsAddr, "metrics-addr", "", "address for the Prometheus metrics endpoint, a host:port pair such as 127.0.0.1:9091; empty serves no metrics at all and visitors can never reach them")
+	fs.StringVar(&cfg.metricsAddr, "metrics-addr", "", "address for the Prometheus metrics endpoint, a host:port pair such as 127.0.0.1:9091; empty serves no metrics at all. The endpoint has no access control: bind it to an address only your monitoring tools can reach — :9091 would expose it on every interface")
 
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
