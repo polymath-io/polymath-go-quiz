@@ -32,6 +32,7 @@ import (
 // which outlasts these tests' patience for run() exiting. Nothing here
 // measures reuse, so not pooling costs nothing.
 var testClient = &http.Client{
+	Timeout:   5 * time.Second,
 	Transport: &http.Transport{DisableKeepAlives: true},
 }
 
@@ -183,7 +184,8 @@ func TestRunWiresSettingsIntoOneServer(t *testing.T) {
 		"-addr", reservePort(t),
 		"-metrics-addr", reservePort(t),
 		"-questions", path,
-		"-max-sessions", "2")
+		"-max-sessions", "2",
+		"-max-quizzes-per-ipv6-48", "7")
 
 	resp, err := testClient.Get(srv.baseURL + "/healthz")
 	if err != nil {
@@ -218,7 +220,7 @@ func TestRunWiresSettingsIntoOneServer(t *testing.T) {
 	defer scrape.Body.Close()
 	metrics, _ := io.ReadAll(scrape.Body)
 	text := string(metrics)
-	for _, want := range []string{`quiz_quizzes_stored 2`, `quiz_limit{scope="sessions"} 2`} {
+	for _, want := range []string{`quiz_quizzes_stored 2`, `quiz_limit{scope="sessions"} 2`, `quiz_limit{scope="per_ipv6_48"} 7`, `quiz_http_requests_total{route="POST /api/quizzes",status="201"} 2`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("metrics output lacks %q", want)
 		}
@@ -432,7 +434,7 @@ func TestRunKeepsServingThroughShutdownDelay(t *testing.T) {
 	// ignored the delay would already be shut down by now.
 	midResp, midErr := client.Get(srv.baseURL + "/healthz")
 	if midErr != nil {
-		t.Fatalf("server stopped answering /healthz %v into the shutdown delay", midErr)
+		t.Fatalf("server stopped answering /healthz %v into the shutdown delay: %v", time.Since(cancelledAt), midErr)
 	}
 	midBody, _ := io.ReadAll(midResp.Body)
 	midResp.Body.Close()
