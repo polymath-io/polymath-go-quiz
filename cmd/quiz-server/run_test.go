@@ -372,7 +372,11 @@ func TestRunKeepsServingThroughShutdownDelay(t *testing.T) {
 		}
 		if resp, err := client.Get(srv.metricsURL + "/metrics"); err == nil {
 			resp.Body.Close()
-			sawMetrics = true
+			// Only a scrape that actually succeeds counts — a drain whose
+			// metrics answer with an error status must not pass the test.
+			if resp.StatusCode == http.StatusOK {
+				sawMetrics = true
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
