@@ -105,6 +105,7 @@ The server listens on `:8083`; open <http://localhost:8083/> in a browser. Usefu
 | `-max-connections` | 4096 | Cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap |
 | `-max-connections-per-address` | 128 | Cap on connections one client address may hold open at once; raise it where many visitors share one source address (NAT, offices). Zero or less removes the per-address cap |
 | `-shutdown-delay` | `0s` | How long to keep serving after the first SIGTERM or SIGINT while `/readyz` reports shutting down, then shut down gracefully as usual; zero shuts down immediately. Useful behind a load balancer that needs a moment to drain |
+| `-metrics-addr` | none | Address to serve Prometheus metrics (`/metrics`) on; empty serves no metrics endpoint at all. Intended for monitoring tools on a private network — visitors never reach it |
 
 Every flag also reads an environment variable named `QUIZ_` plus the flag name in capitals, with `-` replaced by `_`: `-max-sessions` becomes `QUIZ_MAX_SESSIONS`. The order is command-line flag first, then the variable, then the default — a flag given on the command line always wins over its variable, even when the variable's value would not parse; an empty variable counts as not set, and unknown `QUIZ_` variables are ignored. For example, to listen on port 9090 without typing a flag:
 
@@ -120,6 +121,17 @@ The server answers two operational endpoints on its listening port:
 - `GET /readyz` returns 200 `ok`, and 503 `shutting down` once shutdown has started (the first SIGTERM or SIGINT, or `-shutdown-delay` counting down). It never fails because the quiz store is full — visitors with a quiz still need this server, so readiness depends only on the process being up.
 
 Both are plain text with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. They bypass the rate limiter, are not part of the JSON API spec, and go through nothing else — the wrapping mux answers them directly.
+
+### Metrics
+
+Set `-metrics-addr` (or `QUIZ_METRICS_ADDR`) to serve Prometheus metrics on a separate listener:
+
+```bash
+go run ./cmd/quiz-server -metrics-addr 127.0.0.1:9091
+curl http://127.0.0.1:9091/metrics
+```
+
+`quiz_http_requests_total{route,status}` counts every request, including rate-limited (429) and validator (400) rejections, under the operation's route name (`POST /api/quizzes`) — never with raw paths, arbitrary methods or quiz IDs, so random visitor input cannot grow the registry. `quiz_http_request_duration_seconds{route}` is a histogram whose buckets start below one millisecond, keeping normal sub-ms latency readable; each scrape touches only the metric locks for microseconds, so answering one never slows quiz requests. `quiz_quizzes_stored` and `quiz_limit{scope}` report how full the store is against its configured caps, and the Go and process collectors cover memory and goroutines.
 
 ### Tests
 
