@@ -2,10 +2,18 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"flag"
+	"strings"
 	"testing"
 
 	"quiz.com/internal/web"
 )
+
+// envFrom returns a getenv func reading env, like os.Getenv does.
+func envFrom(env map[string]string) func(string) string {
+	return func(name string) string { return env[name] }
+}
 
 func Test_ParseConfigDefaults(t *testing.T) {
 	var out bytes.Buffer
@@ -20,11 +28,73 @@ func Test_ParseConfigDefaults(t *testing.T) {
 		maxConnectionsPerAddress: web.DefaultMaxConnectionsPerAddress,
 	}
 
-	cfg, err := parseConfig(nil, &out)
+	cfg, err := parseConfig(nil, envFrom(nil), &out)
 	if err != nil {
 		t.Fatalf("parseConfig(nil) returned error %v", err)
 	}
 	if cfg != want {
 		t.Errorf("parseConfig(nil) = %+v, want %+v", cfg, want)
+	}
+}
+
+func Test_ParseConfigEnvVarPrecedence(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		env  map[string]string
+		want int
+	}{
+		{name: "default when neither is set", want: web.DefaultMaxSessions},
+		{name: "variable fills the default", env: map[string]string{"QUIZ_MAX_SESSIONS": "42"}, want: 42},
+		{name: "flag wins over the variable", args: []string{"-max-sessions", "7"}, env: map[string]string{"QUIZ_MAX_SESSIONS": "42"}, want: 7},
+		{name: "empty variable counts as not set", env: map[string]string{"QUIZ_MAX_SESSIONS": ""}, want: web.DefaultMaxSessions},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+
+			cfg, err := parseConfig(tt.args, envFrom(tt.env), &out)
+			if err != nil {
+				t.Fatalf("parseConfig(%v) returned error %v", tt.args, err)
+			}
+			if cfg.maxSessions != tt.want {
+				t.Errorf("maxSessions = %d, want %d", cfg.maxSessions, tt.want)
+			}
+		})
+	}
+}
+
+func Test_ParseConfigErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		env  map[string]string
+		want string // substring the error must contain; empty means any error
+	}{
+		{name: "bad value on the command line", args: []string{"-max-sessions", "abc"}, want: "max-sessions"},
+		{name: "bad value from a variable names the variable", env: map[string]string{"QUIZ_MAX_SESSIONS": "abc"}, want: "QUIZ_MAX_SESSIONS"},
+		{name: "unknown flag", args: []string{"-nope"}},
+		{name: "unexpected positional argument", args: []string{"extra"}, want: "unexpected arguments"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+
+			_, err := parseConfig(tt.args, envFrom(tt.env), &out)
+			if err == nil {
+				t.Fatalf("parseConfig(%v) = nil error", tt.args)
+			}
+			if tt.want != "" && !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("parseConfig(%v) error = %q, want it to contain %q", tt.args, err, tt.want)
+			}
+		})
+	}
+
+	// -h is not an error: it returns flag.ErrHelp so the caller can exit 0.
+	var out bytes.Buffer
+	if _, err := parseConfig([]string{"-h"}, envFrom(nil), &out); !errors.Is(err, flag.ErrHelp) {
+		t.Errorf("parseConfig([-h]) = %v, want flag.ErrHelp", err)
 	}
 }

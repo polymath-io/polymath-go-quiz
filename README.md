@@ -104,6 +104,12 @@ The server listens on `:8083`; open <http://localhost:8083/> in a browser. Usefu
 | `-max-connections` | 4096 | Cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap |
 | `-max-connections-per-address` | 128 | Cap on connections one client address may hold open at once; raise it where many visitors share one source address (NAT, offices). Zero or less removes the per-address cap |
 
+Every flag also reads an environment variable named `QUIZ_` plus the flag name in capitals, with `-` replaced by `_`: `-max-sessions` becomes `QUIZ_MAX_SESSIONS`. The order is command-line flag first, then the variable, then the default; an empty variable counts as not set, and unknown `QUIZ_` variables are ignored. For example, to listen on port 9090 without typing a flag:
+
+```bash
+QUIZ_ADDR=:9090 go run ./cmd/quiz-server
+```
+
 ### Tests
 
 ```bash

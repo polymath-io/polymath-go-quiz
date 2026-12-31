@@ -36,7 +36,7 @@ type config struct {
 // the caller decides what to do with a parse error, and writes usage and error
 // messages to output instead of os.Stderr. An unexpected positional argument
 // is an error; -h returns flag.ErrHelp so the caller can exit cleanly.
-func parseConfig(args []string, output io.Writer) (config, error) {
+func parseConfig(args []string, getenv func(string) string, output io.Writer) (config, error) {
 	var cfg config
 
 	fs := flag.NewFlagSet("quiz-server", flag.ContinueOnError)
@@ -51,6 +51,25 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	fs.IntVar(&cfg.maxConnectionsPerAddress, "max-connections-per-address", web.DefaultMaxConnectionsPerAddress, "cap on connections one client address may hold open at once; raise it where many visitors share one source address (NAT, offices). Zero or less removes the per-address cap.")
 	fs.StringVar(&cfg.addr, "addr", defaultListenAddr, "address to listen on, a host:port pair such as :8083 or 127.0.0.1:9090")
 
+	// Every flag also has a QUIZ_ environment variable (name in capitals, -
+	// replaced by _), applied before parsing so flags still win; an empty
+	// variable counts as not set. Unknown QUIZ_ variables are ignored on purpose
+	// (the browser tests use QUIZ_E2E_PORT).
+	var envErr error
+	fs.VisitAll(func(f *flag.Flag) {
+		name := envName(f.Name)
+		value := getenv(name)
+		if value == "" || envErr != nil {
+			return
+		}
+		if err := fs.Set(f.Name, value); err != nil {
+			envErr = fmt.Errorf("environment variable %s: %w", name, err)
+		}
+	})
+	if envErr != nil {
+		return cfg, envErr
+	}
+
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
 	}
@@ -59,4 +78,10 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	}
 
 	return cfg, nil
+}
+
+// envName returns the environment variable backing a flag, e.g. -max-sessions
+// belongs to QUIZ_MAX_SESSIONS.
+func envName(flagName string) string {
+	return "QUIZ_" + strings.ToUpper(strings.ReplaceAll(flagName, "-", "_"))
 }
