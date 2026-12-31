@@ -75,13 +75,14 @@ func (m *Metrics) Middleware(next http.Handler) http.Handler {
 
 		route := new(string)
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), routeKey{}, route)))
+		labelled := r.WithContext(context.WithValue(r.Context(), routeKey{}, route))
+		next.ServeHTTP(sw, labelled)
 
 		name := *route
 		if name == "" {
-			// Nothing named the request: fall back to the pattern the outermost
-			// ServeMux matched (health and page routes) or "other".
-			name = r.Pattern
+			// Nothing named the request: fall back to the pattern the muxes below
+			// matched and recorded on the request we passed down, or "other".
+			name = labelled.Pattern
 			if name == "" {
 				name = "other"
 			}

@@ -278,6 +278,13 @@ func (s *QuizStore) RunCleanup(ctx context.Context) {
 	}
 }
 
+// EffectiveMaxSessions returns the session cap the store really enforces:
+// MaxSessions when positive, DefaultMaxSessions otherwise — what a scrape of
+// the quiz-limit gauge should show.
+func (s *QuizStore) EffectiveMaxSessions() int {
+	return s.maxSessions()
+}
+
 func (s *QuizStore) maxSessions() int {
 	if s.MaxSessions > 0 {
 		return s.MaxSessions

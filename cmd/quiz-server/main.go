@@ -118,8 +118,8 @@ func run(ctx context.Context, cfg config, limiter *web.CreateRateLimiter) error 
 
 	// How full the store is (read fresh at every scrape) and its configured limits.
 	reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Namespace: "quiz", Name: "quizzes_stored", Help: "Quizzes currently stored."}, func() float64 { return float64(store.Count()) }))
-	limits := prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: "quiz", Name: "quiz_limit", Help: "Configured storage limits; -1 means unlimited."}, []string{"scope"})
-	limits.WithLabelValues("sessions").Set(float64(store.MaxSessions))
+	limits := prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: "quiz", Name: "limit", Help: "Configured storage limits; -1 means unlimited."}, []string{"scope"})
+	limits.WithLabelValues("sessions").Set(float64(store.EffectiveMaxSessions()))
 	limits.WithLabelValues("per_address").Set(float64(store.MaxPerAddress))
 	limits.WithLabelValues("per_ipv6_48").Set(float64(store.MaxPerIPv6_48))
 	reg.MustRegister(limits)

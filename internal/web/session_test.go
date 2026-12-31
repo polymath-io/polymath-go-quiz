@@ -299,12 +299,13 @@ func Test_QuizStoreCapsSessions(t *testing.T) {
 		existing   []time.Time // expiry of each session already in the store
 		wantErr    error
 		wantStored int
+		wantLimit  int // effective cap, as metrics must report it
 	}{
-		{name: "room left", max: 3, existing: active(2), wantStored: 3},
-		{name: "full", max: 3, existing: active(3), wantErr: ErrTooManySessions, wantStored: 3},
-		{name: "full of expired sessions frees room", max: 3, existing: expired(3), wantStored: 1},
-		{name: "full with one expired session", max: 3, existing: append(active(2), time.Time{}), wantStored: 3},
-		{name: "default limit applies when unset", existing: active(DefaultMaxSessions), wantErr: ErrTooManySessions, wantStored: DefaultMaxSessions},
+		{name: "room left", max: 3, existing: active(2), wantStored: 3, wantLimit: 3},
+		{name: "full", max: 3, existing: active(3), wantErr: ErrTooManySessions, wantStored: 3, wantLimit: 3},
+		{name: "full of expired sessions frees room", max: 3, existing: expired(3), wantStored: 1, wantLimit: 3},
+		{name: "full with one expired session", max: 3, existing: append(active(2), time.Time{}), wantStored: 3, wantLimit: 3},
+		{name: "default limit applies when unset", existing: active(DefaultMaxSessions), wantErr: ErrTooManySessions, wantStored: DefaultMaxSessions, wantLimit: DefaultMaxSessions},
 	}
 
 	for _, tt := range tests {
@@ -326,6 +327,10 @@ func Test_QuizStoreCapsSessions(t *testing.T) {
 
 			if len(store.sessions) != tt.wantStored {
 				t.Errorf("store holds %d sessions, want %d", len(store.sessions), tt.wantStored)
+			}
+
+			if got := store.EffectiveMaxSessions(); got != tt.wantLimit {
+				t.Errorf("EffectiveMaxSessions() = %d, want %d", got, tt.wantLimit)
 			}
 		})
 	}

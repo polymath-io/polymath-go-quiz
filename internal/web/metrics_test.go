@@ -18,8 +18,8 @@ import (
 	"quiz.com/internal/quiz"
 )
 
-// newMetricsTestServer wires the real handler chain behind a metrics middleware,
-// exactly as main.go composes it.
+// newMetricsTestServer wires the real handler chain — pages and API behind
+// WithHealth, then the metrics middleware — exactly as main.go composes it.
 func newMetricsTestServer(t *testing.T, createRateLimit float64) (*httptest.Server, *prometheus.Registry) {
 
 	store := &QuizStore{}
@@ -41,7 +41,7 @@ func newMetricsTestServer(t *testing.T, createRateLimit float64) (*httptest.Serv
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(metrics.Middleware(handler))
+	srv := httptest.NewServer(metrics.Middleware(WithHealth(context.Background(), handler)))
 	t.Cleanup(srv.Close)
 	return srv, reg
 }
@@ -145,6 +145,10 @@ func TestMetricsCountsRateLimitedCreations(t *testing.T) {
 
 // TestMetricsRandomInputDoesNotGrowSeries hammers the server with 100 random
 // paths and methods; distinct series must stay at a handful, leak no token.
+// The cap is 7 because the fixed labels this exercise can produce are known:
+// from the junk loop, {quizId} validation rejects plus the /api/ prefix's 404
+// and 405 answers and the root catch-all's 404; the three page requests below
+// add exactly one labelled route each. Anything beyond that means a label grew.
 func TestMetricsRandomInputDoesNotGrowSeries(t *testing.T) {
 	srv, reg := newMetricsTestServer(t, 1000)
 
@@ -155,8 +159,23 @@ func TestMetricsRandomInputDoesNotGrowSeries(t *testing.T) {
 		do(t, srv, methods[i%len(methods)], path, nil)
 	}
 
+	// Page, script and health requests must carry their own pattern now that the
+	// middleware reads it from the request the muxes matched on.
+	pages := map[string]string{"/": "GET /{$}", "/quiz.js": "GET /quiz.js", "/healthz": "GET /healthz"}
+	for path := range pages {
+		if do(t, srv, "GET", path, nil) != 200 {
+			t.Fatalf("page request %s did not succeed", path)
+		}
+	}
+
 	series := requestSeries(t, reg)
-	if len(series) > 3 {
+	for path, want := range pages {
+		key := "route=" + want + " status=200"
+		if series[key] != 1 {
+			t.Errorf("page request %s not labelled %q: %v", path, key, series)
+		}
+	}
+	if len(series) > 7 {
 		t.Errorf("random input created %d series: %v", len(series), series)
 	}
 	for key := range series {
