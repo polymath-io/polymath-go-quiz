@@ -147,12 +147,14 @@ func run(ctx context.Context, cfg config, limiter *web.CreateRateLimiter) error 
 
 	go store.RunCleanup(ctx)
 
-	// Opt-in and on its own listener; kept up through the shutdown delay so
-	// monitoring sees the drain, finished only once the main server exits.
+	// Opt-in and on its own listener, served by the same web.Serve so timeouts,
+	// redacted errors and graceful shutdown match the quiz server. Kept up
+	// through the main server's shutdown delay — monitoring sees the drain —
+	// and finished only once it exits; a failure while running is logged at once.
 	var stopMetrics context.CancelFunc
-	var metricsErr chan error
+	var metricsDone chan struct{}
 	if cfg.metricsAddr != "" {
-		metricsSrv, err := web.NewMetricsServer(cfg.metricsAddr, metrics.Handler())
+		metricsLn, err := net.Listen("tcp", cfg.metricsAddr)
 		if err != nil {
 			_ = ln.Close() // don't leave the quiz listener open for a metrics failure
 			return fmt.Errorf("metrics listen: %w", err)
@@ -160,18 +162,20 @@ func run(ctx context.Context, cfg config, limiter *web.CreateRateLimiter) error 
 
 		var metricsCtx context.Context
 		metricsCtx, stopMetrics = context.WithCancel(context.Background())
-		defer stopMetrics() // also covers early returns; called explicitly below too
-		metricsErr = make(chan error, 1)
-		go func() { metricsErr <- metricsSrv.Serve(metricsCtx) }()
+		metricsDone = make(chan struct{})
+		go func() {
+			defer close(metricsDone)
+			if merr := web.Serve(metricsCtx, metricsLn, metrics.Handler(), 0); merr != nil {
+				slog.Error("metrics server stopped", "err", merr)
+			}
+		}()
 	}
 
 	err = web.Serve(ctx, listener, handler, cfg.shutdownDelay)
 
-	if metricsErr != nil {
+	if stopMetrics != nil {
 		stopMetrics()
-		if merr := <-metricsErr; merr != nil {
-			slog.Error("metrics server stopped", "err", merr)
-		}
+		<-metricsDone // let in-flight scrapes finish before the process exits
 	}
 
 	return err

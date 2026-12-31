@@ -3,15 +3,11 @@ package web
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -182,49 +178,5 @@ func TestMetricsRandomInputDoesNotGrowSeries(t *testing.T) {
 		if strings.Contains(key, "junk") {
 			t.Errorf("series leaks visitor input: %s", key)
 		}
-	}
-}
-
-// TestMetricsServerServeAndShutdown checks the endpoint serves scrapes, drops a
-// silent client instead of letting it pin a slot, and shuts down on cancellation.
-func TestMetricsServerServeAndShutdown(t *testing.T) {
-	original := metricsReadHeaderTimeout
-	metricsReadHeaderTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { metricsReadHeaderTimeout = original })
-
-	reg := prometheus.NewRegistry()
-	metrics, err := NewMetrics(reg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server, err := NewMetricsServer("127.0.0.1:0", metrics.Handler())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(ctx) }()
-
-	resp, err := http.Get("http://" + server.ln.Addr().String() + "/metrics")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("scrape got %d", resp.StatusCode)
-	}
-
-	conn, err := net.DialTimeout("tcp", server.ln.Addr().String(), time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Errorf("silent client: want EOF after header timeout, got %v", err)
-	}
-
-	cancel()
-	if err := <-done; err != nil {
-		t.Errorf("Serve after cancel returned %v, want nil", err)
 	}
 }

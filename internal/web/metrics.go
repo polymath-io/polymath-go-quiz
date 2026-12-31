@@ -2,8 +2,6 @@ package web
 
 import (
 	"context"
-	"log/slog"
-	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -96,65 +94,22 @@ func (m *Metrics) Middleware(next http.Handler) http.Handler {
 // statusWriter records the status code without changing how the response is written.
 type statusWriter struct {
 	http.ResponseWriter
-	status int
+	status      int
+	wroteHeader bool
 }
 
 func (w *statusWriter) WriteHeader(status int) {
-	w.status = status
+	// The ResponseWriter ignores writes after the first; record that one too.
+	if !w.wroteHeader {
+		w.status = status
+		w.wroteHeader = true
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
+// Unwrap lets ResponseController users reach the writer's optional interfaces.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (m *Metrics) Handler() http.Handler { // Prometheus text exposition of the registry.
 	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
-}
-
-var (
-	metricsReadHeaderTimeout = 5 * time.Second // drops clients that connect and stay silent
-	metricsShutdownTimeout   = 5 * time.Second // caps the graceful wait for in-flight scrapes
-)
-
-// MetricsServer exposes a registry on its own address, separate from quiz
-// traffic: visitors never reach it unless the operator gives it one.
-type MetricsServer struct {
-	ln  net.Listener
-	srv *http.Server
-}
-
-// NewMetricsServer listens on addr with timeouts that drop silent connections.
-func NewMetricsServer(addr string, handler http.Handler) (*MetricsServer, error) {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: metricsReadHeaderTimeout,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
-
-	return &MetricsServer{ln: ln, srv: srv}, nil
-}
-
-// Serve serves until ctx is cancelled, then shuts down gracefully and returns
-// nil.
-func (s *MetricsServer) Serve(ctx context.Context) error {
-	slog.Info("metrics server listening", "addr", s.ln.Addr().String())
-
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- s.srv.Serve(s.ln) }()
-
-	select {
-	case err := <-serveErr:
-		return err
-	case <-ctx.Done():
-	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), metricsShutdownTimeout)
-	defer cancel()
-	if err := s.srv.Shutdown(shutdownCtx); err != nil {
-		return err
-	}
-	return nil
 }
