@@ -104,12 +104,22 @@ The server listens on `:8083`; open <http://localhost:8083/> in a browser. Usefu
 | `-max-quizzes-per-ipv6-48` | 50 | How many quizzes one IPv6 /48 subnet may hold in the store at once, finished or not; creating past the cap drops that subnet's expired quizzes first, then the visitor's own oldest finished one, and otherwise refuses with 429, never touching another subnet's live quizzes. One IPv6 allocation spans thousands of addresses, so this stops a single visitor from filling the store across its whole allocation. Zero or less removes the cap |
 | `-max-connections` | 4096 | Cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap |
 | `-max-connections-per-address` | 128 | Cap on connections one client address may hold open at once; raise it where many visitors share one source address (NAT, offices). Zero or less removes the per-address cap |
+| `-shutdown-delay` | `0s` | How long to keep serving after the first SIGTERM or SIGINT while `/readyz` reports shutting down, then shut down gracefully as usual; zero shuts down immediately. Useful behind a load balancer that needs a moment to drain |
 
 Every flag also reads an environment variable named `QUIZ_` plus the flag name in capitals, with `-` replaced by `_`: `-max-sessions` becomes `QUIZ_MAX_SESSIONS`. The order is command-line flag first, then the variable, then the default; an empty variable counts as not set, and unknown `QUIZ_` variables are ignored. For example, to listen on port 9090 without typing a flag:
 
 ```bash
 QUIZ_ADDR=:9090 go run ./cmd/quiz-server
 ```
+
+### Health checks
+
+The server answers two operational endpoints on its listening port:
+
+- `GET /healthz` returns 200 `ok` while the process runs.
+- `GET /readyz` returns 200 `ok`, and 503 `shutting down` once shutdown has started (the first SIGTERM or SIGINT, or `-shutdown-delay` counting down). It never fails because the quiz store is full — visitors with a quiz still need this server, so readiness depends only on the process being up.
+
+Both are plain text with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. They bypass the rate limiter, are not part of the JSON API spec, and go through nothing else — the wrapping mux answers them directly.
 
 ### Tests
 
@@ -164,12 +174,13 @@ The diagrams are Mermaid blocks, rendered by GitHub and editable as text.
 
 ### Request flow
 
-Every request enters through the connection cap, then a mux splits it into the JSON API under `/api/` or the embedded pages. The API half is checked against the OpenAPI spec before it reaches the generated strict server, which reads and writes the in-memory session store.
+Every request enters through the connection cap. `/healthz` and `/readyz` are answered by the `WithHealth` wrapper before anything else; every other request is split by a mux into the JSON API under `/api/` or the embedded pages. The API half is checked against the OpenAPI spec before it reaches the generated strict server, which reads and writes the in-memory session store.
 
 ```mermaid
 flowchart TD
     Client["Browser or quiz-load"] --> Listener["Limited listener:<br/>caps total and per-address connections"]
     Listener --> Server["http.Server:<br/>read/write/idle timeouts,<br/>error logs with client addresses redacted"]
+    Server --> Health["/healthz and /readyz (WithHealth):<br/>liveness and readiness; no store, no rate limit,<br/>not part of the API"]
     Server --> Mux{"Path prefix"}
     Mux -->|"/api/"| Headers["Security headers on every response<br/>(Cache-Control no-store, nosniff)"]
     Headers --> RateLimit["Create-rate limiter per client address<br/>(X-Forwarded-For only from trusted proxies)"]

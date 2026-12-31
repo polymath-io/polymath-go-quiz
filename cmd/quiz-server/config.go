@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"quiz.com/internal/web"
 )
@@ -30,6 +31,7 @@ type config struct {
 	maxQuizzesPerIPv6_48     int
 	maxConnections           int
 	maxConnectionsPerAddress int
+	shutdownDelay            time.Duration
 	logFormat                string
 }
 
@@ -50,6 +52,7 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (c
 	fs.IntVar(&cfg.maxQuizzesPerIPv6_48, "max-quizzes-per-ipv6-48", web.DefaultMaxQuizzesPerIPv6_48, "how many quizzes one IPv6 /48 subnet may keep in the store at once, finished or not; a single allocation spans thousands of /64s, so rotating addresses inside it must not fill the store. Creating past the cap drops that subnet's expired quizzes first, then the visitor's own oldest finished one, and otherwise refuses with 429, never touching another subnet's live quiz. Raise it where many visitors share one allocation. Zero or less removes the cap.")
 	fs.IntVar(&cfg.maxConnections, "max-connections", defaultMaxConnections, "cap on simultaneously open connections; excess clients wait for a free slot instead of exhausting file descriptors. Zero or less removes the cap.")
 	fs.IntVar(&cfg.maxConnectionsPerAddress, "max-connections-per-address", web.DefaultMaxConnectionsPerAddress, "cap on connections one client address may hold open at once; raise it where many visitors share one source address (NAT, offices). Zero or less removes the per-address cap.")
+	fs.DurationVar(&cfg.shutdownDelay, "shutdown-delay", 0, "how long to keep serving after the first SIGTERM or SIGINT while /readyz reports shutting down; zero shuts down immediately")
 	fs.StringVar(&cfg.addr, "addr", defaultListenAddr, "address to listen on, a host:port pair such as :8083 or 127.0.0.1:9090")
 	fs.StringVar(&cfg.logFormat, "log-format", "text", "log output format: \"text\" keeps the default logger's plain lines, \"json\" writes JSON lines on stderr")
 

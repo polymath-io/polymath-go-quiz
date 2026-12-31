@@ -32,6 +32,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// Unregister the signal handlers as soon as the first signal cancels ctx;
+	// a second Ctrl-C then falls through to the default disposition and ends
+	// the process at once instead of being swallowed while shutdown waits.
+	context.AfterFunc(ctx, stop)
+
 	limiter, err := web.NewCreateRateLimiter(cfg.createRateLimit, strings.Split(cfg.trustedProxies, ","))
 	if err != nil {
 		slog.Error("could not create rate limiter", "err", err)
@@ -92,6 +97,9 @@ func run(ctx context.Context, cfg config, limiter *web.CreateRateLimiter) error 
 		return err
 	}
 
+	// Health endpoints bypass the API handler and its rate limiter.
+	handler = web.WithHealth(ctx, handler)
+
 	ln, err := net.Listen("tcp", cfg.addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -115,7 +123,7 @@ func run(ctx context.Context, cfg config, limiter *web.CreateRateLimiter) error 
 
 	go store.RunCleanup(ctx)
 
-	return web.Serve(ctx, listener, handler)
+	return web.Serve(ctx, listener, handler, cfg.shutdownDelay)
 }
 
 // sourceName describes where the questions came from, for the startup log.
