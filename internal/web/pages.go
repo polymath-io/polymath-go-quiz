@@ -39,7 +39,9 @@ func serveStatic(contentType string, body []byte) http.HandlerFunc {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 
 		if _, err := w.Write(body); err != nil {
-			slog.Warn("could not write page", "path", r.Pattern, "err", err)
+			// A visitor who hangs up mid-reply fails the write with a
+			// connection error naming their address; redact it like everywhere else.
+			slog.Warn("could not write page", "path", r.Pattern, "err", redactAddresses(err.Error()))
 		}
 	}
 }
