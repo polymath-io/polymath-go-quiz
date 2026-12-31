@@ -68,13 +68,18 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (c
 	// Every flag also has a QUIZ_ environment variable (name in capitals, -
 	// replaced by _); an empty variable counts as not set. A variable is applied
 	// only to a flag the command line did not set, so an explicit flag always
-	// wins — even when the variable's value would fail to parse. Unknown QUIZ_
-	// variables are ignored on purpose (the browser tests use QUIZ_E2E_PORT).
+	// wins — even when the variable's value would fail to parse. Ask the parser
+	// which flags it saw rather than rescanning args, because a value that
+	// happens to look like a flag never sets one. Unknown QUIZ_ variables are
+	// ignored on purpose (the browser tests use QUIZ_E2E_PORT).
+	onCommandLine := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { onCommandLine[f.Name] = true })
+
 	var envErr error
 	fs.VisitAll(func(f *flag.Flag) {
 		name := envName(f.Name)
 		value := getenv(name)
-		if value == "" || envErr != nil || flagOnCommandLine(args, f.Name) {
+		if value == "" || envErr != nil || onCommandLine[f.Name] {
 			return
 		}
 		if err := fs.Set(f.Name, value); err != nil {
@@ -96,17 +101,4 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (c
 // belongs to QUIZ_MAX_SESSIONS.
 func envName(flagName string) string {
 	return "QUIZ_" + strings.ToUpper(strings.ReplaceAll(flagName, "-", "_"))
-}
-
-// flagOnCommandLine reports whether name was passed on args as a flag, in either
-// -name or -name=value form. Go's parser also accepts --name, so both spellings
-// are recognized here to keep the two parsers in agreement about which flags
-// the user set.
-func flagOnCommandLine(args []string, name string) bool {
-	for _, arg := range args {
-		if arg == "-"+name || arg == "--"+name || strings.HasPrefix(arg, "-"+name+"=") || strings.HasPrefix(arg, "--"+name+"=") {
-			return true
-		}
-	}
-	return false
 }

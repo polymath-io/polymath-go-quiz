@@ -49,6 +49,7 @@ func Test_ParseConfigEnvVarPrecedence(t *testing.T) {
 		{name: "variable fills the default", env: map[string]string{"QUIZ_MAX_SESSIONS": "42"}, want: 42},
 		{name: "flag wins over the variable", args: []string{"-max-sessions", "7"}, env: map[string]string{"QUIZ_MAX_SESSIONS": "42"}, want: 7},
 		{name: "flag wins even when the variable is invalid", args: []string{"-max-sessions", "7"}, env: map[string]string{"QUIZ_MAX_SESSIONS": "abc"}, want: 7},
+		{name: "flag value that looks like a flag", args: []string{"-questions", "-max-sessions"}, env: map[string]string{"QUIZ_MAX_SESSIONS": "42"}, want: 42},
 		{name: "empty variable counts as not set", env: map[string]string{"QUIZ_MAX_SESSIONS": ""}, want: web.DefaultMaxSessions},
 	}
 
