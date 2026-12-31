@@ -38,7 +38,9 @@ type config struct {
 // parseConfig parses args into a config. The flag set uses ContinueOnError so
 // the caller decides what to do with a parse error, and writes usage and error
 // messages to output instead of os.Stderr. An unexpected positional argument
-// is an error; -h returns flag.ErrHelp so the caller can exit cleanly.
+// is an error; -h returns flag.ErrHelp so the caller can exit cleanly. Command
+// line arguments are parsed first, then environment variables fill in the
+// settings no flag covered.
 func parseConfig(args []string, getenv func(string) string, output io.Writer) (config, error) {
 	var cfg config
 
@@ -56,15 +58,23 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (c
 	fs.StringVar(&cfg.addr, "addr", defaultListenAddr, "address to listen on, a host:port pair such as :8083 or 127.0.0.1:9090")
 	fs.StringVar(&cfg.logFormat, "log-format", "text", "log output format: \"text\" keeps the default logger's plain lines, \"json\" writes JSON lines on stderr")
 
+	if err := fs.Parse(args); err != nil {
+		return cfg, err
+	}
+	if rest := fs.Args(); len(rest) > 0 {
+		return cfg, fmt.Errorf("unexpected arguments: %s", strings.Join(rest, " "))
+	}
+
 	// Every flag also has a QUIZ_ environment variable (name in capitals, -
-	// replaced by _), applied before parsing so flags still win; an empty
-	// variable counts as not set. Unknown QUIZ_ variables are ignored on purpose
-	// (the browser tests use QUIZ_E2E_PORT).
+	// replaced by _); an empty variable counts as not set. A variable is applied
+	// only to a flag the command line did not set, so an explicit flag always
+	// wins — even when the variable's value would fail to parse. Unknown QUIZ_
+	// variables are ignored on purpose (the browser tests use QUIZ_E2E_PORT).
 	var envErr error
 	fs.VisitAll(func(f *flag.Flag) {
 		name := envName(f.Name)
 		value := getenv(name)
-		if value == "" || envErr != nil {
+		if value == "" || envErr != nil || flagOnCommandLine(args, f.Name) {
 			return
 		}
 		if err := fs.Set(f.Name, value); err != nil {
@@ -75,12 +85,6 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (c
 		return cfg, envErr
 	}
 
-	if err := fs.Parse(args); err != nil {
-		return cfg, err
-	}
-	if rest := fs.Args(); len(rest) > 0 {
-		return cfg, fmt.Errorf("unexpected arguments: %s", strings.Join(rest, " "))
-	}
 	if cfg.logFormat != "text" && cfg.logFormat != "json" {
 		return cfg, fmt.Errorf(`-log-format must be "text" or "json", got %q`, cfg.logFormat)
 	}
@@ -92,4 +96,17 @@ func parseConfig(args []string, getenv func(string) string, output io.Writer) (c
 // belongs to QUIZ_MAX_SESSIONS.
 func envName(flagName string) string {
 	return "QUIZ_" + strings.ToUpper(strings.ReplaceAll(flagName, "-", "_"))
+}
+
+// flagOnCommandLine reports whether name was passed on args as a flag, in either
+// -name or -name=value form. Go's parser also accepts --name, so both spellings
+// are recognized here to keep the two parsers in agreement about which flags
+// the user set.
+func flagOnCommandLine(args []string, name string) bool {
+	for _, arg := range args {
+		if arg == "-"+name || arg == "--"+name || strings.HasPrefix(arg, "-"+name+"=") || strings.HasPrefix(arg, "--"+name+"=") {
+			return true
+		}
+	}
+	return false
 }
