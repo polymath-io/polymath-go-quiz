@@ -4,7 +4,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -620,5 +623,215 @@ func Test_QuizStoreNeverEvictsUnfinishedQuizzesToMakeRoom(t *testing.T) {
 	}
 	if _, status := got.Quiz.Snapshot(); status.Phase != quiz.QuizPhasePending {
 		t.Errorf("restarted quiz phase = %q, want Pending", status.Phase)
+	}
+}
+
+// Test_QuizStoreConcurrentQuizzesShareOneQuestionCopy pins that every quiz
+// built from one slice reads that same copy — there is no per-quiz duplication —
+// and that many quizzes answering, finishing and restarting concurrently never
+// write anything into it. Run with -race to catch accidental writes.
+func Test_QuizStoreConcurrentQuizzesShareOneQuestionCopy(t *testing.T) {
+	shared := []quiz.Question{
+		{Prompt: "first color?", CorrectAnswer: "red", Options: []string{"blue", "white", "red"}},
+		{Prompt: "second color?", CorrectAnswer: "blue", Options: []string{"blue", "white", "red"}},
+	}
+	expected := quiz.Clone(shared)
+
+	const workers = 64
+	var store QuizStore
+
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+
+			session, err := store.NewSession(shared, fmt.Sprintf("198.51.100.%d:5000", w))
+			if err != nil {
+				errCh <- fmt.Errorf("worker %d: create session: %w", w, err)
+				return
+			}
+
+			// Every quiz reads the caller's slice itself, not a copy of it.
+			if len(session.Quiz.Spec.Questions) > 0 &&
+				&session.Quiz.Spec.Questions[0] != &shared[0] {
+				errCh <- fmt.Errorf("worker %d: quiz does not share the caller's questions", w)
+				return
+			}
+
+			for range 4 {
+				for q := range len(shared) {
+					session.Quiz.SubmitAnswer(q+1, shared[q].CorrectAnswer)
+				}
+				session.Quiz.Restart()
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Error(err)
+	}
+
+	if !reflect.DeepEqual(shared, expected) {
+		t.Errorf("the shared questions changed under concurrent use: got %+v, want %+v", shared, expected)
+	}
+}
+
+// assertIndexMatchesStore checks that the index lists exactly the stored, attributed
+// sessions' IDs under every group they belong to — no extras, no empty entries.
+func assertIndexMatchesStore(t *testing.T, store *QuizStore) {
+	t.Helper()
+
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+
+	want := map[string][]string{}
+	for _, session := range store.sessions {
+		for _, group := range groupsFor(session.address) {
+			want[group] = append(want[group], session.ID)
+		}
+	}
+
+	if len(store.byGroup) != len(want) {
+		t.Fatalf("index holds %d entries, want %d", len(store.byGroup), len(want))
+	}
+
+	for group, ids := range want {
+		got, ok := store.byGroup[group]
+		slices.Sort(ids)
+		if !ok {
+			t.Errorf("group %q is missing from the index", group)
+			continue
+		}
+		sorted := slices.Clone(got)
+		slices.Sort(sorted)
+		if !slices.Equal(sorted, ids) {
+			t.Errorf("group %q lists %v, want %v", group, sorted, ids)
+		}
+	}
+}
+
+// Test_QuizStoreGroupIndexMatchesStore pins that the index stays in step with the
+// sessions map through every way sessions leave or join the store: creation (also
+// unattributed ones), expiry through Get, bulk cleanup, and eviction to make room.
+func Test_QuizStoreGroupIndexMatchesStore(t *testing.T) {
+	questions := []quiz.Question{{Prompt: "Pick a letter", CorrectAnswer: "a", Options: []string{"a", "b"}}}
+
+	store := &QuizStore{}
+	const alice = "198.51.100.1:5000"
+	// Bob's address uses clientAddressGroup's prefix form, covering his /64 and /48 groups.
+	const bob = "2001:db8:0:1::/64"
+
+	for range 2 {
+		if _, err := store.NewSession(questions, alice); err != nil {
+			t.Fatalf("create for Alice: %v", err)
+		}
+	}
+	bobQuiz, err := store.NewSession(questions, bob)
+	if err != nil {
+		t.Fatalf("create for Bob: %v", err)
+	}
+	if _, err := store.NewSession(questions, ""); err != nil {
+		t.Fatalf("unattributed create: %v", err)
+	}
+	assertIndexMatchesStore(t, store)
+
+	// Expiry through Get and bulk cleanup take the sessions — and their index
+	// entries — out; a fresh creation afterwards starts clean.
+	bobQuiz.ExpiresAt = time.Now().Add(-time.Second)
+	if found, _ := store.Get(bobQuiz.ID); found != nil {
+		t.Fatal("Get() returned an expired session")
+	}
+	store.CleanupExpired(time.Now().Add(time.Hour))
+	assertIndexMatchesStore(t, store)
+	if len(store.sessions) != 0 || len(store.byGroup) != 0 {
+		t.Fatalf("cleanup left %d sessions and %d index entries behind", len(store.sessions), len(store.byGroup))
+	}
+
+	fresh, err := store.NewSession(questions, alice)
+	if err != nil {
+		t.Fatalf("create after cleanup: %v", err)
+	}
+	assertIndexMatchesStore(t, store)
+	if got, ok := store.Get(fresh.ID); !ok || got.ID != fresh.ID {
+		t.Error("the quiz created after cleanup is not reachable")
+	}
+
+	// Eviction: dropping the oldest finished quiz to make room unlists it too.
+	evicting := &QuizStore{MaxPerAddress: 1}
+	first, err := evicting.NewSession(questions, alice)
+	if err != nil {
+		t.Fatalf("eviction setup create: %v", err)
+	}
+	first.Quiz.SubmitAnswer(1, "a")
+	if _, err := evicting.NewSession(questions, alice); err != nil {
+		t.Fatalf("create that drops the finished quiz: %v", err)
+	}
+	assertIndexMatchesStore(t, evicting)
+}
+
+// Test_QuizStoreLimitsQuizzesPerIPv6Subnet pins that one /48 — an allocation wide
+// enough for thousands of /64s — holds no more than its own allowance, and that
+// filling it never disturbs a live quiz in another subnet.
+func Test_QuizStoreLimitsQuizzesPerIPv6Subnet(t *testing.T) {
+	store := &QuizStore{MaxPerIPv6_48: 2}
+
+	alice, err := store.NewSession(apiTestQuestions, "2001:db8:0:1::/64")
+	if err != nil {
+		t.Fatalf("first visitor in the subnet: %v", err)
+	}
+	bob, err := store.NewSession(apiTestQuestions, "2001:db8:0:2::/64")
+	if err != nil {
+		t.Fatalf("second visitor in the subnet: %v", err)
+	}
+
+	// A third address inside the same /48 is refused while none has expired...
+	if _, err := store.NewSession(apiTestQuestions, "2001:db8:0:3::/64"); !errors.Is(err, ErrTooManyQuizzesPerIPv6_48) {
+		t.Fatalf("third visitor in the full subnet: err = %v, want ErrTooManyQuizzesPerIPv6_48", err)
+	}
+
+	// ...until one expires: the next creation drops that expired quiz instead...
+	bob.ExpiresAt = time.Now().Add(-time.Second)
+	if _, err := store.NewSession(apiTestQuestions, "2001:db8:0:3::/64"); err != nil {
+		t.Fatalf("create after the subnet had an expired quiz: %v", err)
+	}
+	if found, _ := store.Get(alice.ID); found == nil {
+		t.Error("the subnet's live quizzes were dropped to make room")
+	}
+
+	// ...and a visitor in another /48 is never blocked by a full one.
+	if _, err := store.NewSession(apiTestQuestions, "2001:db8:1::/64"); err != nil {
+		t.Fatalf("visitor in another subnet: %v", err)
+	}
+}
+
+// Test_QuizStoreFinishedVisitorCanJoinAFullSubnet pins that a visitor in a full /48
+// makes room with their own oldest finished quiz, at their address cap or below it,
+// and never with a neighbour's.
+func Test_QuizStoreFinishedVisitorCanJoinAFullSubnet(t *testing.T) {
+	for _, perAddress := range []int{1, 10} {
+		store := &QuizStore{MaxPerAddress: perAddress, MaxPerIPv6_48: 2}
+		sessions := map[string]*Session{}
+		for _, address := range []string{"2001:db8:0:8::/64", "2001:db8:0:9::/64"} {
+			session, err := store.NewSession(apiTestQuestions, address)
+			if err != nil {
+				t.Fatalf("create for %s: %v", address, err)
+			}
+			session.Quiz.SubmitAnswer(1, "red")
+			session.Quiz.SubmitAnswer(2, "blue")
+			sessions[address] = session
+		}
+
+		if _, err := store.NewSession(apiTestQuestions, "2001:db8:0:9::/64"); err != nil {
+			t.Errorf("address cap %d: finished visitor in a full subnet: %v", perAddress, err)
+		}
+		if _, ok := store.Get(sessions["2001:db8:0:9::/64"].ID); ok {
+			t.Errorf("address cap %d: the visitor's finished quiz was kept", perAddress)
+		}
+		if _, ok := store.Get(sessions["2001:db8:0:8::/64"].ID); !ok {
+			t.Errorf("address cap %d: the neighbour's quiz was dropped", perAddress)
+		}
 	}
 }

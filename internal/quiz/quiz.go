@@ -113,12 +113,14 @@ func ValidateQuestions(questions []Question) error {
 	return nil
 }
 
-// New returns a quiz that owns a deep copy of questions, so later changes to
-// the caller's slices do not affect it or any other quiz built from them.
+// New returns a quiz over questions without copying them, so every quiz built
+// from one slice reads the same immutable copy. Callers must guarantee that:
+// they make one deep copy up front (see Clone) and hand that shared slice to
+// every quiz, and nothing mutates it afterwards.
 func New(questions []Question) *Quiz {
 	return &Quiz{
 		Spec: QuizSpec{
-			Questions:    cloneQuestions(questions),
+			Questions:    questions,
 			UserAnswer:   "",
 			SubmissionId: 0,
 		},
@@ -247,7 +249,10 @@ func (q *Quiz) Restart() (QuizSpec, QuizStatus) {
 	return q.Spec, q.statusCopy()
 }
 
-func cloneQuestions(questions []Question) []Question {
+// Clone returns a deep copy of questions — the questions themselves and their
+// option slices — so the copy can be shared by every quiz in a process without
+// any of them being able to change it through another's view.
+func Clone(questions []Question) []Question {
 	if questions == nil {
 		return nil
 	}

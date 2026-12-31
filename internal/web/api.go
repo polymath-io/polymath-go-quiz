@@ -65,6 +65,11 @@ func NewAPIHandler(store *QuizStore, questions []quiz.Question, opts ...APIOptio
 		return nil, err
 	}
 
+	// One deep copy of the questions is made here, once per handler, and every
+	// quiz this server creates reads it instead of copying it again. The caller
+	// may mutate its own slice afterwards without affecting any quiz.
+	questions = quiz.Clone(questions)
+
 	server := &APIServer{store: store, questions: questions}
 	strict := api.NewStrictHandlerWithOptions(server, nil, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  apiRequestError,
@@ -151,7 +156,7 @@ func apiQuizURL(id string) string {
 
 func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizRequestObject) (api.CreateQuizResponseObject, error) {
 	session, err := s.store.NewSession(s.questions, clientAddressFromContext(ctx))
-	if errors.Is(err, ErrTooManyQuizzesPerAddress) {
+	if errors.Is(err, ErrTooManyQuizzesPerAddress) || errors.Is(err, ErrTooManyQuizzesPerIPv6_48) {
 		return api.CreateQuiz429JSONResponse{Message: "too many open quizzes; finish them or let them expire"}, nil
 	}
 	if errors.Is(err, ErrTooManySessions) {
