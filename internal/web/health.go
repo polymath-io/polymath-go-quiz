@@ -35,6 +35,8 @@ func writeHealth(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	if _, err := w.Write([]byte(body)); err != nil {
-		slog.Warn("could not write health response", "err", err)
+		// Same as serveStatic: a disconnect during the write leaves an
+		// address-bearing error; only its reason may reach the logs.
+		slog.Warn("could not write health response", "err", redactAddresses(err.Error()))
 	}
 }
