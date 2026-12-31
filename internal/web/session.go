@@ -246,6 +246,13 @@ func (s *QuizStore) Get(id string) (*Session, bool) {
 	return session, ok
 }
 
+// Count returns how many quizzes the store currently holds.
+func (s *QuizStore) Count() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.sessions)
+}
+
 // CleanupExpired removes sessions whose expiry time has passed and returns the
 // number of sessions removed.
 func (s *QuizStore) CleanupExpired(now time.Time) int {
