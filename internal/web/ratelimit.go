@@ -160,6 +160,9 @@ func (l *CreateRateLimiter) Middleware(next http.Handler) http.Handler {
 		}
 
 		if !l.Allow(l.clientAddress(r)) {
+			// The limiter only ever rejects the create route, so name it for the
+			// metrics layer before answering 429.
+			noteRoute(r, http.MethodPost+" "+apiBaseURL+"/quizzes")
 			writeAPIError(w, http.StatusTooManyRequests, "too many quiz creations; try again later")
 			return
 		}

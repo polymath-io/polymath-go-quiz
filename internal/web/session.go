@@ -246,6 +246,13 @@ func (s *QuizStore) Get(id string) (*Session, bool) {
 	return session, ok
 }
 
+// Count returns how many quizzes the store currently holds.
+func (s *QuizStore) Count() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.sessions)
+}
+
 // CleanupExpired removes sessions whose expiry time has passed and returns the
 // number of sessions removed.
 func (s *QuizStore) CleanupExpired(now time.Time) int {
@@ -269,6 +276,13 @@ func (s *QuizStore) RunCleanup(ctx context.Context) {
 			s.CleanupExpired(now)
 		}
 	}
+}
+
+// EffectiveMaxSessions returns the session cap the store really enforces:
+// MaxSessions when positive, DefaultMaxSessions otherwise — what a scrape of
+// the quiz-limit gauge should show.
+func (s *QuizStore) EffectiveMaxSessions() int {
+	return s.maxSessions()
 }
 
 func (s *QuizStore) maxSessions() int {

@@ -13,6 +13,9 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+
 	"quiz.com/internal/quiz"
 	"quiz.com/internal/web"
 )
@@ -100,6 +103,27 @@ func run(ctx context.Context, cfg config, limiter *web.CreateRateLimiter) error 
 	// Health endpoints bypass the API handler and its rate limiter.
 	handler = web.WithHealth(ctx, handler)
 
+	// A fresh registry so duplicate collector names fail at startup; the Go and
+	// process collectors answer "how is the process doing" for free.
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+
+	metrics, err := web.NewMetrics(reg)
+	if err != nil {
+		return err
+	}
+	// Outermost, so even health probes and refused requests are counted.
+	handler = metrics.Middleware(handler)
+
+	// How full the store is (read fresh at every scrape) and its configured limits.
+	reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Namespace: "quiz", Name: "quizzes_stored", Help: "Quizzes currently stored."}, func() float64 { return float64(store.Count()) }))
+	limits := prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: "quiz", Name: "limit", Help: "Configured storage limits; -1 means unlimited."}, []string{"scope"})
+	limits.WithLabelValues("sessions").Set(float64(store.EffectiveMaxSessions()))
+	limits.WithLabelValues("per_address").Set(float64(store.MaxPerAddress))
+	limits.WithLabelValues("per_ipv6_48").Set(float64(store.MaxPerIPv6_48))
+	reg.MustRegister(limits)
+
 	ln, err := net.Listen("tcp", cfg.addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -123,7 +147,38 @@ func run(ctx context.Context, cfg config, limiter *web.CreateRateLimiter) error 
 
 	go store.RunCleanup(ctx)
 
-	return web.Serve(ctx, listener, handler, cfg.shutdownDelay)
+	// Opt-in and on its own listener, served by the same web.Serve so timeouts,
+	// redacted errors and graceful shutdown match the quiz server. Kept up
+	// through the main server's shutdown delay — monitoring sees the drain —
+	// and finished only once it exits; a failure while running is logged at once.
+	var stopMetrics context.CancelFunc
+	var metricsDone chan struct{}
+	if cfg.metricsAddr != "" {
+		metricsLn, err := net.Listen("tcp", cfg.metricsAddr)
+		if err != nil {
+			_ = ln.Close() // don't leave the quiz listener open for a metrics failure
+			return fmt.Errorf("metrics listen: %w", err)
+		}
+
+		var metricsCtx context.Context
+		metricsCtx, stopMetrics = context.WithCancel(context.Background())
+		metricsDone = make(chan struct{})
+		go func() {
+			defer close(metricsDone)
+			if merr := web.Serve(metricsCtx, metricsLn, metrics.Handler(), 0); merr != nil {
+				slog.Error("metrics server stopped", "err", merr)
+			}
+		}()
+	}
+
+	err = web.Serve(ctx, listener, handler, cfg.shutdownDelay)
+
+	if stopMetrics != nil {
+		stopMetrics()
+		<-metricsDone // let in-flight scrapes finish before the process exits
+	}
+
+	return err
 }
 
 // sourceName describes where the questions came from, for the startup log.

@@ -65,6 +65,10 @@ func newAPIValidator() (func(http.Handler) http.Handler, error) {
 				return
 			}
 
+			// Label the operation for metrics before any rejection answers; only
+			// spec-defined paths reach here, so no quiz ID enters a label.
+			noteRoute(r, r.Method+" "+apiBaseURL+route.Path)
+
 			if r.ContentLength > maxAPIBodyBytes {
 				writeAPIError(w, http.StatusRequestEntityTooLarge, tooLargeMessage)
 				return
