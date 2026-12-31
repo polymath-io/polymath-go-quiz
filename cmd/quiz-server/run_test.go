@@ -263,6 +263,38 @@ func TestRunCapsQuizzesPerIPv6_48Subnet(t *testing.T) {
 	requireStatus(t, postCreate(t, srv.baseURL+"/api/quizzes", "2001:db8:0:3::1"), http.StatusTooManyRequests, "fourth create inside the same /48")
 }
 
+// TestRunCapsQuizzesPerAddress starts a server with a two-quiz allowance per
+// address and the create rate limiter off — both answer 429, so only this limit
+// can refuse here — then fills that address's store from the outside: creations
+// up to the cap pass, the excess is refused, and the gauges show the configured
+// limit with exactly that many quizzes stored. All three stay unfinished, so
+// nothing is evictable to make room; -max-sessions stays at its default so an
+// over-cap create can never be confused with a store-full 503.
+func TestRunCapsQuizzesPerAddress(t *testing.T) {
+	srv := startServer(t,
+		"-addr", reservePort(t),
+		"-metrics-addr", reservePort(t),
+		"-create-rate-limit", "0",
+		"-max-quizzes-per-address", "2")
+
+	requireStatus(t, postCreate(t, srv.baseURL+"/api/quizzes", ""), http.StatusCreated, "first create")
+	requireStatus(t, postCreate(t, srv.baseURL+"/api/quizzes", ""), http.StatusCreated, "second create filling -max-quizzes-per-address 2")
+	requireStatus(t, postCreate(t, srv.baseURL+"/api/quizzes", ""), http.StatusTooManyRequests, "third create past the per-address cap")
+
+	scrape, err := testClient.Get(srv.metricsURL + "/metrics")
+	if err != nil {
+		t.Fatalf("scraping metrics: %v", err)
+	}
+	defer scrape.Body.Close()
+	metrics, _ := io.ReadAll(scrape.Body)
+	text := string(metrics)
+	for _, want := range []string{`quiz_limit{scope="per_address"} 2`, `quiz_quizzes_stored 2`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("metrics output lacks %q", want)
+		}
+	}
+}
+
 // TestRunCapsOpenConnections holds one connection past -max-connections 1 and
 // checks that a second one waits instead of being served; closing the first
 // lets the waiter through, which a server ignoring the cap would have done
