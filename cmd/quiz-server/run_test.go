@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -340,11 +341,14 @@ func TestRunCapsOpenConnections(t *testing.T) {
 
 	held.Close() // frees the slot, so the blocked Accept can take the waiter in
 	waiter.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := waiter.Read(buf); err != nil {
+	// Parse rather than raw-read: TCP may deliver one response across several reads.
+	resp, err := http.ReadResponse(bufio.NewReader(waiter), &http.Request{Method: http.MethodGet})
+	if err != nil {
 		t.Fatalf("second connection not served after the first closed: %v", err)
 	}
-	if !strings.Contains(string(buf), "200 OK") {
-		t.Errorf("served response = %q, want 200 OK", string(buf))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("served response status = %d, want 200 OK", resp.StatusCode)
 	}
 }
 
