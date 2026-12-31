@@ -107,6 +107,13 @@ func (w *statusWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+// Write implicitly sends 200 on the first call; guard it so a later, ignored
+// WriteHeader cannot rewrite the status actually delivered to the client.
+func (w *statusWriter) Write(p []byte) (int, error) {
+	w.wroteHeader = true
+	return w.ResponseWriter.Write(p)
+}
+
 // Unwrap lets ResponseController users reach the writer's optional interfaces.
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 

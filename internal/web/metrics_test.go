@@ -180,3 +180,25 @@ func TestMetricsRandomInputDoesNotGrowSeries(t *testing.T) {
 		}
 	}
 }
+
+// TestMetricsImplicitStatusWins proves an implicit 200 survives a later ignored
+// WriteHeader, so the gauge reports what the client saw rather than a code never sent.
+func TestMetricsImplicitStatusWins(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	metrics, err := NewMetrics(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Pattern = "GET /{$}"
+	w := httptest.NewRecorder()
+	metrics.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("ok"))
+		w.WriteHeader(http.StatusInternalServerError) // ignored: the body already sent 200
+	})).ServeHTTP(w, r)
+
+	if series := requestSeries(t, reg); series["route=GET /{$} status=200"] != 1 {
+		t.Errorf("implicit 200 mislabelled: %v", series)
+	}
+}
