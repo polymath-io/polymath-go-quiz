@@ -64,14 +64,10 @@ func startServer(t *testing.T, args ...string) startedServer {
 	go func() { done <- run(ctx, cfg, limiter) }()
 
 	srv := startedServer{cancel: cancel, done: done}
-	if cfg.addr != "" {
-		srv.baseURL = "http://" + cfg.addr
-		waitForStatus(t, srv.baseURL+"/healthz", http.StatusOK)
-	}
-	if cfg.metricsAddr != "" {
-		srv.metricsURL = "http://" + cfg.metricsAddr
-	}
 
+	// Cleanup goes in before the first probe below, so a test that fails while
+	// waiting for readiness still cancels the context and reaps run() instead of
+	// leaking a listening server and its goroutines.
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -83,6 +79,14 @@ func startServer(t *testing.T, args ...string) startedServer {
 			t.Error("run did not exit within 5s of cancel")
 		}
 	})
+
+	if cfg.addr != "" {
+		srv.baseURL = "http://" + cfg.addr
+		waitForStatus(t, srv.baseURL+"/healthz", http.StatusOK)
+	}
+	if cfg.metricsAddr != "" {
+		srv.metricsURL = "http://" + cfg.metricsAddr
+	}
 
 	return srv
 }
