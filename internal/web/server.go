@@ -33,9 +33,12 @@ func NewHandler(store *QuizStore, questions []quiz.Question, opts ...APIOption) 
 	return mux, nil
 }
 
-// Serve serves handler on ln until ctx is cancelled, then shuts down
-// gracefully, waiting up to shutdownTimeout for requests in flight.
-func Serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
+// Serve serves handler on ln until ctx is cancelled. With a positive
+// shutdownDelay it keeps serving for that long first — /readyz reports
+// shutting down meanwhile — then shuts down gracefully, waiting up to
+// shutdownTimeout for requests in flight. A server failure during the delay
+// returns its error at once.
+func Serve(ctx context.Context, ln net.Listener, handler http.Handler, shutdownDelay time.Duration) error {
 	srv := &http.Server{
 		Handler: handler,
 		// Connection-level errors (timeouts, aborted reads) would otherwise be
@@ -60,6 +63,19 @@ func Serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
 	case err := <-serveErr:
 		return err
 	case <-ctx.Done():
+	}
+
+	if shutdownDelay > 0 {
+		slog.Info("waiting before shutdown", "delay", shutdownDelay.String())
+		timer := time.NewTimer(shutdownDelay)
+		defer timer.Stop()
+
+		select {
+		case err := <-serveErr:
+			// Failed during the delay: report it at once.
+			return err
+		case <-timer.C:
+		}
 	}
 
 	slog.Info("shutting down")

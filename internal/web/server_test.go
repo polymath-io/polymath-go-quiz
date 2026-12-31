@@ -22,7 +22,7 @@ func Test_ServeShutsDownWhenContextIsCancelled(t *testing.T) {
 	defer cancel()
 
 	served := make(chan error, 1)
-	go func() { served <- Serve(ctx, ln, handler) }()
+	go func() { served <- Serve(ctx, ln, handler, 0) }()
 
 	response, err := http.Get("http://" + ln.Addr().String() + "/")
 	if err != nil {
@@ -137,7 +137,7 @@ func Test_ServeClosesConnectionsWhenShutdownTimesOut(t *testing.T) {
 	defer cancel()
 
 	served := make(chan error, 1)
-	go func() { served <- Serve(ctx, ln, hang) }()
+	go func() { served <- Serve(ctx, ln, hang, 0) }()
 
 	requestErr := make(chan error, 1)
 	go func() {
