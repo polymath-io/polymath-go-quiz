@@ -68,6 +68,28 @@ func Test_ParseConfigEnvVarPrecedence(t *testing.T) {
 	}
 }
 
+// Test_ParseConfigMetricsAddr checks the address comes from QUIZ_METRICS_ADDR
+// or -metrics-addr, with a flag beating the environment.
+func Test_ParseConfigMetricsAddr(t *testing.T) {
+	var out bytes.Buffer
+
+	cfg, err := parseConfig(nil, envFrom(map[string]string{"QUIZ_METRICS_ADDR": "127.0.0.1:9091"}), &out)
+	if err != nil {
+		t.Fatalf("parseConfig(env) returned error %v", err)
+	}
+	if cfg.metricsAddr != "127.0.0.1:9091" {
+		t.Errorf("metrics address from env = %q, want 127.0.0.1:9091", cfg.metricsAddr)
+	}
+
+	cfg, err = parseConfig([]string{"-metrics-addr", "10.0.0.8:5555"}, envFrom(map[string]string{"QUIZ_METRICS_ADDR": "127.0.0.1:9091"}), &out)
+	if err != nil {
+		t.Fatalf("parseConfig(flag) returned error %v", err)
+	}
+	if cfg.metricsAddr != "10.0.0.8:5555" {
+		t.Errorf("metrics address from flag = %q, want 10.0.0.8:5555", cfg.metricsAddr)
+	}
+}
+
 func Test_ParseConfigErrors(t *testing.T) {
 	tests := []struct {
 		name string

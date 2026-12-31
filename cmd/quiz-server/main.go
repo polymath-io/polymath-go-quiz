@@ -13,6 +13,9 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+
 	"quiz.com/internal/quiz"
 	"quiz.com/internal/web"
 )
@@ -100,6 +103,19 @@ func run(ctx context.Context, cfg config, limiter *web.CreateRateLimiter) error 
 	// Health endpoints bypass the API handler and its rate limiter.
 	handler = web.WithHealth(ctx, handler)
 
+	// A fresh registry so duplicate collector names fail at startup; the Go and
+	// process collectors answer "how is the process doing" for free.
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+
+	metrics, err := web.NewMetrics(reg)
+	if err != nil {
+		return err
+	}
+	// Outermost, so even health probes and refused requests are counted.
+	handler = metrics.Middleware(handler)
+
 	ln, err := net.Listen("tcp", cfg.addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -123,7 +139,34 @@ func run(ctx context.Context, cfg config, limiter *web.CreateRateLimiter) error 
 
 	go store.RunCleanup(ctx)
 
-	return web.Serve(ctx, listener, handler, cfg.shutdownDelay)
+	// Opt-in and on its own listener; kept up through the shutdown delay so
+	// monitoring sees the drain, finished only once the main server exits.
+	var stopMetrics context.CancelFunc
+	var metricsErr chan error
+	if cfg.metricsAddr != "" {
+		metricsSrv, err := web.NewMetricsServer(cfg.metricsAddr, metrics.Handler())
+		if err != nil {
+			_ = ln.Close() // don't leave the quiz listener open for a metrics failure
+			return fmt.Errorf("metrics listen: %w", err)
+		}
+
+		var metricsCtx context.Context
+		metricsCtx, stopMetrics = context.WithCancel(context.Background())
+		defer stopMetrics() // also covers early returns; called explicitly below too
+		metricsErr = make(chan error, 1)
+		go func() { metricsErr <- metricsSrv.Serve(metricsCtx) }()
+	}
+
+	err = web.Serve(ctx, listener, handler, cfg.shutdownDelay)
+
+	if metricsErr != nil {
+		stopMetrics()
+		if merr := <-metricsErr; merr != nil {
+			slog.Error("metrics server stopped", "err", merr)
+		}
+	}
+
+	return err
 }
 
 // sourceName describes where the questions came from, for the startup log.
