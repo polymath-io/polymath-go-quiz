@@ -1,0 +1,26 @@
+# Caddy config for the compose stack (see compose.yaml). The HTTP/HTTPS ports
+# come from the container environment ($HTTP_PORT / $HTTPS_PORT), which compose
+# sets to match the published host ports, so redirects land where clients can
+# reach them.
+
+{
+	# No public domain to validate "localhost", so certificates come from
+	# Caddy's own internal CA (stored in the caddy-data volume) instead of a
+	# public ACME issuer. Automatic HTTPS is off because every port here is
+	# explicit: the HTTP block below redirects to {$HTTPS_PORT}, and automatic
+	# management would redirect to :443 instead.
+	local_certs
+	auto_https off
+
+	# The admin API (port 2019) configures Caddy at runtime and exposes metrics;
+	# nothing behind this stack needs it, so it stays off.
+	admin off
+}
+
+http://localhost:{$HTTP_PORT}, http://127.0.0.1:{$HTTP_PORT} {
+	redir https://{http.request.host}:{$HTTPS_PORT}{uri} permanent
+}
+
+https://localhost:{$HTTPS_PORT}, https://127.0.0.1:{$HTTPS_PORT} {
+	reverse_proxy http://quiz-server:8083
+}
