@@ -3,10 +3,10 @@
 #   docker compose up --build
 #
 # Only Caddy publishes ports — 127.0.0.1:$HTTP_PORT and 127.0.0.1:$HTTPS_PORT on
-# the host, above the privileged range so no sudo is needed to test. The quiz
-# server stays unpublished: every request reaches it through Caddy on an
-# internal Docker network that has no route off this machine (nothing here needs
-# internet — questions are embedded and TLS uses Caddy's own CA).
+# the host, above the privileged range. The quiz server stays unpublished, on an
+# internal network that has no route off this machine: every request reaches it
+# through Caddy. Caddy is also on a normal network, because Docker publishes no
+# ports for a container that is only on internal networks.
 #
 # Two settings depend on each other and must stay in step if you override them:
 # CADDY_PROXY_IP is Caddy's address on proxy-net, fixed in advance so the quiz
@@ -20,7 +20,9 @@ services:
   quiz-server:
     build: .
     environment:
-      QUIZ_TRUSTED_PROXY: ${CADDY_PROXY_IP:-172.30.97.2}
+      QUIZ_TRUSTED_PROXY: ${CADDY_PROXY_IP:-172.30.97.100}
+      # Empty means the server's default; compose-test.sh sets a low limit here.
+      QUIZ_CREATE_RATE_LIMIT: ${QUIZ_CREATE_RATE_LIMIT:-}
     # Hardening from smoke-test.sh: nothing is written to disk, so the root
     # filesystem can be read-only and no capability is needed (uid 65532 is
     # unprivileged). The image has no shell or curl, so a container healthcheck
@@ -35,12 +37,9 @@ services:
     networks: [proxy-net]
 
   caddy:
-    # Pinned by digest like the other images in this project (Dockerfile bases,
-    # Trivy in CI), with the tag kept for readability, so every run pulls exactly
-    # what this commit saw. The previous digest resolved to nothing on Docker Hub
-    # and would have failed the pull; b772… is what caddy:2.11.9-alpine serves
-    # now (verified against the registry). Note it is an amd64-only manifest.
-    image: caddy:2.11.9-alpine@sha256:b7729d78aa898df3ef50782b7102e77bc5e68c03c30bad937875c5d0e923fca2
+    # Pinned by digest like the other images in this project: the multi-platform
+    # index that the tag 2.11.9-alpine points to.
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     environment:
       # Read by the Caddyfile as {$HTTP_PORT} / {$HTTPS_PORT}: what Caddy
       # listens on inside the container matches what is published above.
@@ -61,10 +60,8 @@ services:
       # fails against the read-only root filesystem (Caddy logs an error and
       # keeps serving, but the noise is useless).
       - caddy-config:/config
-    # Hardening from smoke-test.sh: this binary carries no file capabilities
-    # (verified in the pinned image), Caddy runs as uid 0 and binds ports above
-    # 1024, so dropping every capability costs nothing; with /data and /config
-    # mounted the root filesystem has nothing left to write to.
+    # Hardening from smoke-test.sh: Caddy binds only ports above 1024, so it
+    # needs no capability, and it writes only to the two volumes above.
     read_only: true
     cap_drop: [ALL]
     # The healthcheck below is possible only because this image is
@@ -80,14 +77,18 @@ services:
       timeout: 1s
       retries: 15
     networks:
+      edge:
       proxy-net:
-        ipv4_address: ${CADDY_PROXY_IP:-172.30.97.2}
+        # A high address: Docker hands out low ones (.2 first), and the quiz
+        # server, which starts first, could otherwise take this one.
+        ipv4_address: ${CADDY_PROXY_IP:-172.30.97.100}
 
 volumes:
   caddy-data:
   caddy-config:
 
 networks:
+  edge:
   proxy-net:
     internal: true
     ipam:
