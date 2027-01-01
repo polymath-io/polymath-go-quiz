@@ -38,13 +38,18 @@ trap cleanup EXIT
 # True if something already listens on this loopback port (bash's own /dev/tcp,
 # no external tools): the test then picks a different one and never touches it.
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") >/dev/null 2>&1; }
+# pick_port echoes a free high-numbered port: never one already in use, and never
+# $1 when given ("taken"). The two ports are drawn independently, so without that
+# second argument they could land on the same number — nothing is bound yet at
+# this point, so port_busy alone cannot catch it, and compose would then try to
+# publish one host port twice.
 pick_port() {
-  local p=$(( 10000 + RANDOM % 55000 ))
-  while port_busy "$p"; do p=$(( p + 1 )); done
+  local taken="${1:-}" p=$(( 10000 + RANDOM % 55000 ))
+  while port_busy "$p" || [[ "$p" == "$taken" ]]; do p=$(( p + 1 )); done
   echo "$p"
 }
 HTTP_PORT=$(pick_port)
-HTTPS_PORT=$(pick_port)
+HTTPS_PORT=$(pick_port "$HTTP_PORT")
 
 # compose.yaml interpolates ${HTTP_PORT} and friends from the environment of the
 # process that runs it. sudo strips exported variables by default, so passing
