@@ -42,11 +42,11 @@ services:
     environment:
       # Read by the Caddyfile as {$HTTP_PORT} / {$HTTPS_PORT}: what Caddy
       # listens on inside the container matches what is published above.
-      HTTP_PORT: ${HTTP_PORT:-8080}
-      HTTPS_PORT: ${HTTPS_PORT:-8443}
+      HTTP_PORT: ${HTTP_PORT:-18080}
+      HTTPS_PORT: ${HTTPS_PORT:-18443}
     ports:
-      - "127.0.0.1:${HTTP_PORT:-8080}:${HTTP_PORT:-8080}"
-      - "127.0.0.1:${HTTPS_PORT:-8443}:${HTTPS_PORT:-8443}"
+      - "127.0.0.1:${HTTP_PORT:-18080}:${HTTP_PORT:-18080}"
+      - "127.0.0.1:${HTTPS_PORT:-18443}:${HTTPS_PORT:-18443}"
     volumes:
       # The image bakes in a welcome-page Caddyfile; replace it with ours, read-only.
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
@@ -54,8 +54,18 @@ services:
       # /data). A named volume so the CA survives restarts and recreates of this
       # container; it lives in Docker's storage, never in this repository.
       - caddy-data:/data
-    # Read-only root filesystem works here because every writable path Caddy has
-    # is a mount. The healthcheck below is possible only because this image is
+      # The image also sets XDG_CONFIG_HOME=/config, where Caddy autosaves its
+      # loaded configuration on every start. Without a mount here that write
+      # fails against the read-only root filesystem (Caddy logs an error and
+      # keeps serving, but the noise is useless).
+      - caddy-config:/config
+    # Hardening from smoke-test.sh: this binary carries no file capabilities
+    # (verified in the pinned image), Caddy runs as uid 0 and binds ports above
+    # 1024, so dropping every capability costs nothing; with /data and /config
+    # mounted the root filesystem has nothing left to write to.
+    read_only: true
+    cap_drop: [ALL]
+    # The healthcheck below is possible only because this image is
     # Alpine-based with curl (the distroless quiz image could not run one); it
     # polls the app's /readyz over proxy-net, so `docker compose up --wait` also
     # waits for the quiz server to actually be ready. The probe must stay inside
@@ -73,6 +83,7 @@ services:
 
 volumes:
   caddy-data:
+  caddy-config:
 
 networks:
   proxy-net:
