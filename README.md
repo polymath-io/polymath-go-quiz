@@ -124,6 +124,21 @@ docker run --rm -p 8083:8083 polymath-go-quiz
 
 To check a container end-to-end — the same checks CI runs — run `scripts/smoke-test.sh`, which builds the image and verifies health, quiz creation, the questions-file mount, JSON logs and graceful shutdown on port 18083 (`SMOKE_PORT` overrides; it uses plain `docker` where it can and falls back to `sudo docker`).
 
+### Docker Compose (HTTPS behind a proxy)
+
+[compose.yaml](compose.yaml) runs the quiz server behind Caddy, serving HTTPS on localhost — useful for trying the app as a visitor would reach it through a real proxy. One command:
+
+```bash
+docker compose up --build        # then open http://localhost:8080 (redirects to https)
+scripts/compose-test.sh          # same idea as smoke-test.sh, but for this stack: HTTPS,
+                                  # the redirect, no direct access to the server, faked
+                                  # X-Forwarded-For not bypassing limits, clean shutdown
+```
+
+Only Caddy publishes ports (`127.0.0.1:$HTTP_PORT` and `127.0.0.1:$HTTPS_PORT`, defaults 8080/8443; both variables are overridable to avoid clashing with a running stack). The quiz server stays on an internal network — nothing reaches it except through Caddy, and the server's metrics port is not part of this story either.
+
+There is no public domain to prove ownership of `localhost`, so Caddy issues certificates from its own internal CA ([local_certs](https://caddyserver.com/docs/caddyfile/directives#global-options)): browsers will warn about it, and `curl` needs `-k`. The CA and leaf certs live in the `caddy-data` volume, which survives restarts; nothing TLS-related is committed or stored in the repository. Caddy drops untrusted `X-Forwarded-*` headers by default, so a visitor-supplied header cannot impersonate another client — the server trusts Caddy's address as a proxy (`QUIZ_TRUSTED_PROXY`) to recover each visitor's real IP for its per-address limits.
+
 Every setting is available through the `QUIZ_` environment variables above; pass them with `-e` or an env file, and remember a flag after the image name always beats its variable.
 
 **Your own questions file.** The container has no shell, so mount the YAML instead — the server only reads it, so uid 65532 needs read permission on it (a default `0644` file is enough; add `:z` to the mount on SELinux hosts):
