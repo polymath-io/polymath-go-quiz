@@ -129,3 +129,45 @@ jobs:
             echo "Generated files are out of date: run go generate ./... and commit the result."
             exit 1
           fi
+
+  image:
+    # Builds the image on the runner — Docker is preinstalled there and the
+    # runner user is in the docker group, so plain docker needs no action —
+    # scans it with Trivy, then smoke-tests it through scripts/smoke-test.sh,
+    # the same checks a person runs locally. Nothing is pushed to any registry,
+    # so read-only repository permissions are all this job needs.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # actions/checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing here pushes
+
+      - name: Build image
+        run: docker build -t polymath-go-quiz:ci .
+
+      # In March 2026 every trivy-action tag up to v0.34.0 was moved in a
+      # one-minute burst on 2026-03-20 (verified via the GitHub API; v0.35.0 and
+      # the odd "0.35.0" tag even share one commit), so pinning by tag is not
+      # enough anywhere in this chain. v0.36.0 came after the incident — its
+      # tag resolves to ed142fd, a version bump by the maintainer, checked here.
+      # Pinning the action code is only half of it, though: trivy-action also
+      # downloads the scanner at runtime, so version pins trivy itself (the
+      # action's own default; aquasecurity/trivy v0.70.0 -> 8a3177ae, verified,
+      # Sigstore-signed assets). Fail on CRITICAL/HIGH with a fix available;
+      # unfixed findings still print for humans but never block the build —
+      # bases here are digest-pinned and bumped deliberately, so "no fix yet"
+      # is not actionable at merge time.
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: polymath-go-quiz:ci
+          severity: CRITICAL,HIGH
+          exit-code: 1
+          ignore-unfixed: true
+          version: v0.70.0
+          timeout: 10m # headroom for the one-time vulnerability DB download
+
+      - name: Smoke-test the image
+        run: ./scripts/smoke-test.sh polymath-go-quiz:ci
