@@ -12,7 +12,9 @@
 # shutdown delay is configured, and a flag beating its environment variable.
 # Each stage runs its own container (quiz-smoke-a/-b/-c), so when a check fails
 # the end-of-run report prints the state and logs of the container that failed,
-# not whichever one happened to start last.
+# not whichever one happened to start last. Every stage publishes the same
+# host port, so each stage stops its own container before the next starts —
+# otherwise docker refuses the bind.
 #
 # Port 18083 by default; set SMOKE_PORT if that one is taken. Plain "docker"
 # works on GitHub-hosted runners (the runner user is in the docker group); where
@@ -37,13 +39,19 @@ cleanup() { for n in "$A" "$B" "$C"; do d rm -f "$n" >/dev/null 2>&1; done; rm -
 trap cleanup EXIT
 
 ok() { if [[ "$2" == *"$3"* ]]; then echo "PASS  $1"; else echo "FAIL  $1: got [$2], want [$3]"; fails=$((fails+1)); fi; }
-start() { # start <name> [docker options...] -- [server flags...]
+start() { # start <name> [docker options...] -- [server flags...]; returns nonzero if the container never ran or never came up, so callers skip that stage's checks
   local n="$1"; shift
   d rm -f "$n" >/dev/null 2>&1
   local o=(); while [ "$1" != "--" ]; do o+=("$1"); shift; done; shift
-  d run -d --name "$n" --read-only --cap-drop ALL -p "127.0.0.1:$PORT:8083" "${o[@]}" "$IMG" "$@" >/dev/null
-  for _ in $(seq 50); do curl -sf -m 1 "$URL/healthz" >/dev/null && return; sleep 0.1; done
+  local err=""
+  if ! err=$(d run -d --name "$n" --read-only --cap-drop ALL -p "127.0.0.1:$PORT:8083" "${o[@]}" "$IMG" "$@" 2>&1); then
+    echo "FAIL  container failed to start: ${err//$'\n'/ }"
+    fails=$((fails+1)); return 1
+  fi
+  for _ in $(seq 50); do curl -sf -m 1 "$URL/healthz" >/dev/null && return 0; sleep 0.1; done
   echo "FAIL  server did not start"; d logs "$n" 2>&1; fails=$((fails+1))
+  d stop -t 2 "$n" >/dev/null 2>&1 # free the port for the next stage
+  return 1
 }
 code() { curl -s -m 2 -o /dev/null -w '%{http_code}' "$@"; }
 
@@ -57,30 +65,35 @@ fi
 ok "non-root user and entrypoint" "$(d image inspect "$IMG" --format '{{.Config.User}} {{json .Config.Entrypoint}}')" '65532:65532 ["/quiz-server"]'
 
 f=$fails
-start "$A" --
-ok "healthz" "$(curl -s -m 2 "$URL/healthz")" ok
-ok "web page" "$(code "$URL/")" 200
-ok "create a quiz" "$(code -X POST "$URL/api/quizzes")" 201
-ok "embedded questions" "$(d logs "$A" 2>&1)" source=embedded
-d stop -t 15 "$A" >/dev/null
-ok "clean exit on docker stop" "code $(d inspect "$A" --format '{{.State.ExitCode}}')." "code 0."
+if start "$A" --; then
+  ok "healthz" "$(curl -s -m 2 "$URL/healthz")" ok
+  ok "web page" "$(code "$URL/")" 200
+  ok "create a quiz" "$(code -X POST "$URL/api/quizzes")" 201
+  ok "embedded questions" "$(d logs "$A" 2>&1)" source=embedded
+  d stop -t 15 "$A" >/dev/null
+  ok "clean exit on docker stop" "code $(d inspect "$A" --format '{{.State.ExitCode}}')." "code 0."
+fi
 [ "$fails" -gt "$f" ] && bad="${bad:+$bad }$A"
 
 printf 'questions:\n  - prompt: "my own?"\n    answer: "4"\n    options: ["3", "4"]\n' > "$TMP/q.yaml"; chmod 644 "$TMP/q.yaml"
 f=$fails
-start "$B" -v "$TMP/q.yaml:/questions.yaml:ro" -e QUIZ_QUESTIONS=/questions.yaml -e QUIZ_LOG_FORMAT=json --
-ok "own questions file" "$(curl -s -m 2 -X POST "$URL/api/quizzes")" "my own?"
-ok "JSON logs" "$(d logs "$B" 2>&1)" '"msg":"server listening"'
+if start "$B" -v "$TMP/q.yaml:/questions.yaml:ro" -e QUIZ_QUESTIONS=/questions.yaml -e QUIZ_LOG_FORMAT=json --; then
+  ok "own questions file" "$(curl -s -m 2 -X POST "$URL/api/quizzes")" "my own?"
+  ok "JSON logs" "$(d logs "$B" 2>&1)" '"msg":"server listening"'
+  # Stop it here, not at the end: stage C publishes the same host port.
+  d stop -t 15 "$B" >/dev/null
+fi
 [ "$fails" -gt "$f" ] && bad="${bad:+$bad }$B"
 
 f=$fails
-start "$C" -e QUIZ_SHUTDOWN_DELAY=60s -- -shutdown-delay 4s
-ok "readyz before stop" "$(code "$URL/readyz")" 200
-d stop -t 20 "$C" >/dev/null & sleep 1.5
-ok "readyz while stopping" "$(code "$URL/readyz")" 503
-ok "still serving while stopping" "$(code "$URL/healthz")" 200
-wait $!
-ok "flag beats variable, clean exit" "code $(d inspect "$C" --format '{{.State.ExitCode}}')." "code 0."
+if start "$C" -e QUIZ_SHUTDOWN_DELAY=60s -- -shutdown-delay 4s; then
+  ok "readyz before stop" "$(code "$URL/readyz")" 200
+  d stop -t 20 "$C" >/dev/null & sleep 1.5
+  ok "readyz while stopping" "$(code "$URL/readyz")" 503
+  ok "still serving while stopping" "$(code "$URL/healthz")" 200
+  wait $!
+  ok "flag beats variable, clean exit" "code $(d inspect "$C" --format '{{.State.ExitCode}}')." "code 0."
+fi
 [ "$fails" -gt "$f" ] && bad="${bad:+$bad }$C"
 
 if [ "$fails" -gt 0 ]; then
