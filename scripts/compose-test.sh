@@ -109,7 +109,8 @@ ok "faked X-Forwarded-For does not get around the limit" "${codes[*]}" "429 429 
 # A second visitor: curl inside the caddy container arrives from 127.0.0.1, not
 # from the address this host has. Without QUIZ_TRUSTED_PROXY all visitors share
 # Caddy's address and one limit, and this create is refused too.
-other=$(dc exec -T caddy curl -sk -m 3 -o /dev/null -w '%{http_code}' -X POST "https://127.0.0.1:$HTTPS_PORT/api/quizzes")
+# exec reads stdin; under sudo that read can stop it for good, hence /dev/null.
+other=$(dc exec -T caddy curl -sk -m 3 -o /dev/null -w '%{http_code}' -X POST "https://127.0.0.1:$HTTPS_PORT/api/quizzes" </dev/null)
 ok "a visitor from another address can still create" "$other" 201
 
 qid=$(dc ps -q quiz-server)
