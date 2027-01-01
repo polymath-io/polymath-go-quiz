@@ -276,5 +276,5 @@ flowchart LR
     browser --> checkBrowser["Playwright on Chromium, driven by the e2e suite:<br/>full quiz flow incl. unknown IDs and inert markup"]
     govulncheck --> checkVuln["govulncheck, pinned to v1.11.0 by commit:<br/>fails on any reachable known vulnerability"]
     generate --> checkGen["npm install, go generate ./...,<br/>fails if the generated files changed"]
-    image --> checkImage["docker build, Trivy scan (action v0.36.0 and trivy v0.70.0 pinned by SHA),<br/>then scripts/smoke-test.sh against the running container"]
+    image --> checkImage["docker build, Trivy scan (action pinned by SHA,<br/>trivy v0.77.0), then scripts/smoke-test.sh on the running container"]
 ```

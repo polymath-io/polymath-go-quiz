@@ -147,18 +147,10 @@ jobs:
       - name: Build image
         run: docker build -t polymath-go-quiz:ci .
 
-      # In March 2026 every trivy-action tag up to v0.34.0 was moved in a
-      # one-minute burst on 2026-03-20 (verified via the GitHub API; v0.35.0 and
-      # the odd "0.35.0" tag even share one commit), so pinning by tag is not
-      # enough anywhere in this chain. v0.36.0 came after the incident — its
-      # tag resolves to ed142fd, a version bump by the maintainer, checked here.
-      # Pinning the action code is only half of it, though: trivy-action also
-      # downloads the scanner at runtime, so version pins trivy itself (the
-      # action's own default; aquasecurity/trivy v0.70.0 -> 8a3177ae, verified,
-      # Sigstore-signed assets). Fail on CRITICAL/HIGH with a fix available;
-      # unfixed findings still print for humans but never block the build —
-      # bases here are digest-pinned and bumped deliberately, so "no fix yet"
-      # is not actionable at merge time.
+      # Pinned by SHA because trivy-action's tags were force-pushed to malware in
+      # March 2026 (GHSA-69fq-xp46-6x23); version pins the scanner it downloads.
+      # Fails only on CRITICAL/HIGH with a fix available — ignore-unfixed hides
+      # unfixed findings rather than reporting them, and bases are digest-pinned.
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
@@ -166,7 +158,7 @@ jobs:
           severity: CRITICAL,HIGH
           exit-code: 1
           ignore-unfixed: true
-          version: v0.70.0
+          version: v0.77.0
           timeout: 10m # headroom for the one-time vulnerability DB download
 
       - name: Smoke-test the image
