@@ -129,17 +129,16 @@ To check a container end-to-end — the same checks CI runs — run `scripts/smo
 [compose.yaml](compose.yaml) runs the quiz server behind Caddy, serving HTTPS on localhost — useful for trying the app as a visitor would reach it through a real proxy. One command:
 
 ```bash
-docker compose up --build        # then open http://localhost:8080 (redirects to https)
+docker compose up -d --build     # then open https://localhost:18443 (accept the cert warning)
 scripts/compose-test.sh          # same idea as smoke-test.sh, but for this stack: HTTPS,
-                                  # the redirect, no direct access to the server, faked
-                                  # X-Forwarded-For not bypassing limits, clean shutdown
+                                 # the redirect, no direct access to the server, faked
+                                 # X-Forwarded-For not bypassing limits, a limited client
+                                 # staying limited while others still create, clean shutdown
 ```
 
-Only Caddy publishes ports (`127.0.0.1:$HTTP_PORT` and `127.0.0.1:$HTTPS_PORT`, defaults 8080/8443; both variables are overridable to avoid clashing with a running stack). The quiz server stays on an internal network — nothing reaches it except through Caddy, and the server's metrics port is not part of this story either.
+Only Caddy publishes ports (`127.0.0.1:$HTTP_PORT` and `127.0.0.1:$HTTPS_PORT`, defaults 18080/18443; both variables are overridable to avoid clashing with a running stack). The quiz server stays on an internal network — nothing reaches it except through Caddy, and the server's metrics port is not part of this story either. Internal networks block outbound traffic but not published ports, and Caddy is the only service that has to be reachable from outside, so no container needs a second network.
 
-There is no public domain to prove ownership of `localhost`, so Caddy issues certificates from its own internal CA ([local_certs](https://caddyserver.com/docs/caddyfile/directives#global-options)): browsers will warn about it, and `curl` needs `-k`. The CA and leaf certs live in the `caddy-data` volume, which survives restarts; nothing TLS-related is committed or stored in the repository. Caddy drops untrusted `X-Forwarded-*` headers by default, so a visitor-supplied header cannot impersonate another client — the server trusts Caddy's address as a proxy (`QUIZ_TRUSTED_PROXY`) to recover each visitor's real IP for its per-address limits.
-
-Every setting is available through the `QUIZ_` environment variables above; pass them with `-e` or an env file, and remember a flag after the image name always beats its variable.
+There is no public domain to prove ownership of `localhost`, so Caddy issues certificates from its own internal CA ([local_certs](https://caddyserver.com/docs/caddyfile/directives#global-options)): browsers will warn about it, and `curl` needs `-k`. The CA and leaf certs live in the `caddy-data` volume, which survives restarts; nothing TLS-related is committed or stored in the repository. Caddy drops untrusted `X-Forwarded-*` headers before forwarding, so a visitor-supplied header cannot impersonate another client — but through the proxy every visitor then shares Caddy's own address, so the stack also tells the server to trust that one address (`QUIZ_TRUSTED_PROXY`, derived from `CADDY_PROXY_IP`) and recover each visitor's real IP for its per-address limits. Other server settings go through `QUIZ_` environment variables as above; add them to the service in compose.yaml if you need any here.
 
 **Your own questions file.** The container has no shell, so mount the YAML instead — the server only reads it, so uid 65532 needs read permission on it (a default `0644` file is enough; add `:z` to the mount on SELinux hosts):
 
