@@ -10,9 +10,10 @@
 # the startup log, a clean exit code from `docker stop`, a mounted questions
 # file with QUIZ_QUESTIONS and JSON logs, the /readyz drain window while a
 # shutdown delay is configured, and a flag beating its environment variable.
-# Each stage runs its own container (quiz-smoke-a/-b/-c), so when a check fails
-# the end-of-run report prints the state and logs of the container that failed,
-# not whichever one happened to start last. Every stage publishes the same
+# Each stage runs its own uniquely named container (a per-run suffix keeps this
+# script from touching containers that existed before it started), so when a
+# check fails the end-of-run report prints the state and logs of the container
+# that failed, not whichever one happened to start last. Every stage publishes the same
 # host port, so each stage stops its own container before the next starts —
 # otherwise docker refuses the bind.
 #
@@ -23,7 +24,8 @@ set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
 IMG="${1:-polymath-go-quiz:smoke}"
-A=quiz-smoke-a B=quiz-smoke-b C=quiz-smoke-c
+# Per-run suffix: cleanup must only ever remove containers this invocation created.
+A="quiz-smoke-a-$$" B="quiz-smoke-b-$$" C="quiz-smoke-c-$$"
 PORT="${SMOKE_PORT:-18083}"
 URL="http://127.0.0.1:$PORT"
 fails=0
@@ -41,7 +43,6 @@ trap cleanup EXIT
 ok() { if [[ "$2" == *"$3"* ]]; then echo "PASS  $1"; else echo "FAIL  $1: got [$2], want [$3]"; fails=$((fails+1)); fi; }
 start() { # start <name> [docker options...] -- [server flags...]; returns nonzero if the container never ran or never came up, so callers skip that stage's checks
   local n="$1"; shift
-  d rm -f "$n" >/dev/null 2>&1
   local o=(); while [ "$1" != "--" ]; do o+=("$1"); shift; done; shift
   local err=""
   if ! err=$(d run -d --name "$n" --read-only --cap-drop ALL -p "127.0.0.1:$PORT:8083" "${o[@]}" "$IMG" "$@" 2>&1); then
