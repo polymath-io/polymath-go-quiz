@@ -1,0 +1,33 @@
+# Caddy config for the compose stack (see compose.yaml). The HTTP/HTTPS ports
+# come from the container environment ($HTTP_PORT / $HTTPS_PORT), which compose
+# sets to match the published host ports, so redirects land where clients can
+# reach them.
+
+{
+	# No public domain to validate "localhost", so certificates come from
+	# Caddy's own internal CA (stored in the caddy-data volume) instead of a
+	# public ACME issuer. Automatic HTTPS stays fully on except for its
+	# HTTP->HTTPS redirects: disable_redirects keeps certificate issuance and
+	# renewal working while leaving every port explicit — automatic management
+	# would bind :80/:443 and redirect to :443 instead of {$HTTPS_PORT}.
+	local_certs
+	auto_https disable_redirects
+
+	# Clients connecting to an IP address send no SNI. Without this option such
+	# connections get no certificate at all (TLS alert) because certmagic can
+	# only match one by the connection's local address; with it, every
+	# no-SNI connection deterministically gets the 127.0.0.1 certificate.
+	default_sni 127.0.0.1
+
+	# The admin API (port 2019) configures Caddy at runtime and exposes metrics;
+	# nothing behind this stack needs it, so it stays off.
+	admin off
+}
+
+http://localhost:{$HTTP_PORT}, http://127.0.0.1:{$HTTP_PORT} {
+	redir https://{http.request.host}:{$HTTPS_PORT}{uri} permanent
+}
+
+https://localhost:{$HTTPS_PORT}, https://127.0.0.1:{$HTTPS_PORT} {
+	reverse_proxy http://quiz-server:8083
+}

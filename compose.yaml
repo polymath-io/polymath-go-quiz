@@ -1,0 +1,98 @@
+# Starts the quiz server behind a Caddy reverse proxy with HTTPS in one command:
+#
+#   docker compose up --build
+#
+# Only Caddy publishes ports — 127.0.0.1:$HTTP_PORT and 127.0.0.1:$HTTPS_PORT on
+# the host, above the privileged range. The quiz server stays unpublished, on an
+# internal network that has no route off this machine: every request reaches it
+# through Caddy. Caddy is also on a normal network, because Docker publishes no
+# ports for a container that is only on internal networks.
+#
+# Two settings depend on each other and must stay in step if you override them:
+# CADDY_PROXY_IP is Caddy's address on proxy-net, fixed in advance so the quiz
+# server can list it as a trusted proxy. Behind a reverse proxy every visitor
+# arrives from that one address, which would collapse all per-address limits
+# onto a single identity; trusting Caddy's X-Forwarded-For (which carries the
+# real client IP and never a forged one — Caddy drops untrusted XFF values) is
+# what restores per-visitor attribution.
+
+services:
+  quiz-server:
+    build: .
+    environment:
+      QUIZ_TRUSTED_PROXY: ${CADDY_PROXY_IP:-172.30.97.100}
+      # Empty means the server's default; compose-test.sh sets a low limit here.
+      QUIZ_CREATE_RATE_LIMIT: ${QUIZ_CREATE_RATE_LIMIT:-}
+    # Hardening from smoke-test.sh: nothing is written to disk, so the root
+    # filesystem can be read-only and no capability is needed (uid 65532 is
+    # unprivileged). The image has no shell or curl, so a container healthcheck
+    # cannot run in here — /healthz and /readyz are its probe surface, polled by
+    # Caddy's own healthcheck below.
+    read_only: true
+    cap_drop: [ALL]
+    # README's shutdown math: drain (-shutdown-delay, default 0) plus up to 10s
+    # for in-flight requests, plus margin. Docker's default grace of 10s would
+    # SIGKILL a server configured with any delay longer than a couple seconds.
+    stop_grace_period: 15s
+    networks: [proxy-net]
+
+  caddy:
+    # Pinned by digest like the other images in this project: the multi-platform
+    # index that the tag 2.11.9-alpine points to.
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    environment:
+      # Read by the Caddyfile as {$HTTP_PORT} / {$HTTPS_PORT}: what Caddy
+      # listens on inside the container matches what is published above.
+      HTTP_PORT: ${HTTP_PORT:-18080}
+      HTTPS_PORT: ${HTTPS_PORT:-18443}
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-18080}:${HTTP_PORT:-18080}"
+      - "127.0.0.1:${HTTPS_PORT:-18443}:${HTTPS_PORT:-18443}"
+    volumes:
+      # The image bakes in a welcome-page Caddyfile; replace it with ours, read-only.
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Where Caddy keeps its internal CA and issued certificates (XDG_DATA_HOME
+      # /data). A named volume so the CA survives restarts and recreates of this
+      # container; it lives in Docker's storage, never in this repository.
+      - caddy-data:/data
+      # The image also sets XDG_CONFIG_HOME=/config, where Caddy autosaves its
+      # loaded configuration on every start. Without a mount here that write
+      # fails against the read-only root filesystem (Caddy logs an error and
+      # keeps serving, but the noise is useless).
+      - caddy-config:/config
+    # Hardening from smoke-test.sh: Caddy binds only ports above 1024, so it
+    # needs no capability, and it writes only to the two volumes above.
+    read_only: true
+    cap_drop: [ALL]
+    # The healthcheck below is possible only because this image is
+    # Alpine-based with curl (the distroless quiz image could not run one); it
+    # polls the app's /readyz over proxy-net, so `docker compose up --wait` also
+    # waits for the quiz server to actually be ready. The probe must stay inside
+    # the network — Caddy itself only listens on the loopback-published ports,
+    # and /healthz, /readyz through it are public by design (they answer only
+    # "ok"), while metrics has no access control and is deliberately not routed.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://quiz-server:8083/readyz"]
+      interval: 2s
+      timeout: 1s
+      retries: 15
+    networks:
+      edge:
+      proxy-net:
+        # A high address: Docker hands out low ones (.2 first), and the quiz
+        # server, which starts first, could otherwise take this one.
+        ipv4_address: ${CADDY_PROXY_IP:-172.30.97.100}
+
+volumes:
+  caddy-data:
+  caddy-config:
+
+networks:
+  edge:
+  proxy-net:
+    internal: true
+    ipam:
+      config:
+        # Chosen well away from Docker's usual auto-assigned ranges. Override
+        # together with CADDY_PROXY_IP if this collides on your machine.
+        - subnet: ${PROXY_SUBNET:-172.30.97.0/24}

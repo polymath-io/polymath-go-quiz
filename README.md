@@ -124,7 +124,21 @@ docker run --rm -p 8083:8083 polymath-go-quiz
 
 To check a container end-to-end — the same checks CI runs — run `scripts/smoke-test.sh`, which builds the image and verifies health, quiz creation, the questions-file mount, JSON logs and graceful shutdown on port 18083 (`SMOKE_PORT` overrides; it uses plain `docker` where it can and falls back to `sudo docker`).
 
-Every setting is available through the `QUIZ_` environment variables above; pass them with `-e` or an env file, and remember a flag after the image name always beats its variable.
+### Docker Compose (HTTPS behind a proxy)
+
+[compose.yaml](compose.yaml) runs the quiz server behind Caddy, serving HTTPS on localhost — useful for trying the app as a visitor would reach it through a real proxy. One command:
+
+```bash
+docker compose up -d --build     # then open https://localhost:18443 (accept the cert warning)
+scripts/compose-test.sh          # same idea as smoke-test.sh, but for this stack: HTTPS,
+                                 # the redirect, no direct access to the server, faked
+                                 # X-Forwarded-For not bypassing limits, a limited client
+                                 # staying limited while others still create, clean shutdown
+```
+
+Only Caddy publishes ports (`127.0.0.1:$HTTP_PORT` and `127.0.0.1:$HTTPS_PORT`, defaults 18080/18443; both variables are overridable to avoid clashing with a running stack). The quiz server stays on an internal network — nothing reaches it except through Caddy, and the server's metrics port is not part of this story either. Caddy is also on a second, normal network, because Docker publishes no ports for a container that is only on internal ones.
+
+There is no public domain to prove ownership of `localhost`, so Caddy issues certificates from its own internal CA ([local_certs](https://caddyserver.com/docs/caddyfile/directives#global-options)): browsers will warn about it, and `curl` needs `-k`. The CA and leaf certs live in the `caddy-data` volume, which survives restarts; nothing TLS-related is committed or stored in the repository. Caddy drops untrusted `X-Forwarded-*` headers before forwarding, so a visitor-supplied header cannot impersonate another client — but through the proxy every visitor then shares Caddy's own address, so the stack also tells the server to trust that one address (`QUIZ_TRUSTED_PROXY`, derived from `CADDY_PROXY_IP`) and recover each visitor's real IP for its per-address limits. Other server settings go through `QUIZ_` environment variables as above; add them to the service in compose.yaml if you need any here.
 
 **Your own questions file.** The container has no shell, so mount the YAML instead — the server only reads it, so uid 65532 needs read permission on it (a default `0644` file is enough; add `:z` to the mount on SELinux hosts):
 
