@@ -18,9 +18,11 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
-# -trimpath keeps machine paths out of the binary; -s -w drops debug info and
-# DWARF. Panic traces still name functions and files via BuildID, so stripping
-# does not hurt diagnosability, it only shrinks the image.
+# -trimpath keeps machine paths out of the binary; -s -w drops symbol tables
+# and DWARF. Panic traces survive anyway: Go's runtime symbolizes through
+# pclntab, which the linker always emits and neither flag removes (verified:
+# a build with these exact flags still panics naming main.main and file:line).
+# Only rich debug info — variable types, locals — is gone.
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /quiz-server ./cmd/quiz-server
 
 # Final stage: gcr.io/distroless/static-debian12 has no shell, no package
