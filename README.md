@@ -113,6 +113,41 @@ Every flag also reads an environment variable named `QUIZ_` plus the flag name i
 QUIZ_ADDR=:9090 go run ./cmd/quiz-server
 ```
 
+### Container image
+
+A multi-stage [Dockerfile](Dockerfile) compiles the server with `CGO_ENABLED=0` so the binary is a single static executable, then drops it into `gcr.io/distroless/static-debian12`: no shell, no package manager, no C library. The image runs as uid 65532 (non-root) and listens on 8083, which needs no privileges. Both base images are pinned by digest, the container equivalent of pinning CI actions to a commit SHA — bump them deliberately, in their own change.
+
+```bash
+docker build -t polymath-go-quiz .
+docker run --rm -p 8083:8083 polymath-go-quiz
+```
+
+All settings are available through the `QUIZ_` environment variables described above; pass them with `-e`, or keep a long list in an env file. Flags given on the command line of `docker run ... CMD` still win over the variables:
+
+```bash
+docker run --rm -p 8083:8083 \
+  -e QUIZ_LOG_FORMAT=json \
+  -e QUIZ_SHUTDOWN_DELAY=5s \
+  polymath-go-quiz
+```
+
+A flag appended after the image name — `polymath-go-quiz -addr :9090` — always wins over a variable with the same setting.
+
+**Your own questions file.** The image has no shell to edit anything inside it, so mount a YAML file instead and point `QUIZ_QUESTIONS` at it. The server only reads the file:
+
+```bash
+docker run --rm -p 8083:8083 \
+  -v "$PWD/questions.yaml:/questions.yaml:ro" \
+  -e QUIZ_QUESTIONS=/questions.yaml \
+  polymath-go-quiz
+```
+
+Without `QUIZ_QUESTIONS` it serves the questions embedded in the binary, exactly as a plain run does.
+
+**Shutdown.** `docker stop` sends SIGTERM to PID 1 — guaranteed to arrive at the server because the ENTRYPOINT is exec form (a JSON array), not wrapped in a shell — and waits up to 10 seconds before sending SIGKILL. The server's own drain is `-shutdown-delay` (default 0, immediate) plus up to `shutdownTimeout` (10 s) for requests in flight; during the delay `/readyz` reports `shutting down`. With defaults the whole shutdown fits inside Docker's 10-second window. If you set a longer `QUIZ_SHUTDOWN_DELAY`, give Docker more time than the total drain (`docker stop -t <seconds>`), or the SIGKILL will cut your drain short — the point of `-shutdown-delay` is to let a load balancer stop sending new quizzes before the server goes away, so do not set it above the window you actually get.
+
+**Health checks and metrics.** The image carries no `HEALTHCHECK`: distroless has no shell or curl for one to run in, and that is fine — poll [`/healthz` and `/readyz`](#health-checks) from your orchestrator (Kubernetes probes, a Compose healthcheck in a follow-up) instead. Metrics stay off by default; enabling them via `QUIZ_METRICS_ADDR` inside the container exposes an endpoint with no access control to anything that can reach the container's network, so bind it to an address only monitoring can use and do not publish that port unless a firewall or authenticating proxy fronts it — see [Metrics](#metrics).
+
 ### Health checks
 
 The server answers two operational endpoints on its listening port:
