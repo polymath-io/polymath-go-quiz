@@ -25,11 +25,14 @@ COPY internal/ ./internal/
 # Only rich debug info — variable types, locals — is gone.
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /quiz-server ./cmd/quiz-server
 
-# Final stage: gcr.io/distroless/static-debian12 has no shell, no package
-# manager and no C library — fine, because the binary is static. Both images
-# are pinned by digest so a rebuild pulls exactly what this commit saw; bump
-# deliberately, like pinning GitHub Actions to a SHA in CI.
-FROM gcr.io/distroless/static-debian12@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+# Final stage: gcr.io/distroless/static-debian13 has no shell, no package
+# manager and no C library — fine, because the binary is static. Debian 13
+# matches SUPPORT_POLICY.md, which still lists only Debian 13 (older
+# -debian12 tags are deprecated and no longer updated), and it matches the
+# Debian trixie base of golang:1.27.5. Both images are pinned by digest so a
+# rebuild pulls exactly what this commit saw; bump deliberately, like pinning
+# GitHub Actions to a SHA in CI.
+FROM gcr.io/distroless/static-debian13@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 # 65532 is the uid distroless nonroot images use. The server writes nothing and
 # listens on 8083, above the privileged port range, so root buys it nothing.
