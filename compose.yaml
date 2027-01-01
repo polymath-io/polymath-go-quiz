@@ -36,9 +36,11 @@ services:
 
   caddy:
     # Pinned by digest like the other images in this project (Dockerfile bases,
-    # Trivy in CI): 2.11.9-alpine, the manifest-list digest for that tag, so a
-    # rebuild pulls exactly what this commit saw and every platform agrees.
-    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # Trivy in CI), with the tag kept for readability, so every run pulls exactly
+    # what this commit saw. The previous digest resolved to nothing on Docker Hub
+    # and would have failed the pull; b772… is what caddy:2.11.9-alpine serves
+    # now (verified against the registry). Note it is an amd64-only manifest.
+    image: caddy:2.11.9-alpine@sha256:b7729d78aa898df3ef50782b7102e77bc5e68c03c30bad937875c5d0e923fca2
     environment:
       # Read by the Caddyfile as {$HTTP_PORT} / {$HTTPS_PORT}: what Caddy
       # listens on inside the container matches what is published above.
