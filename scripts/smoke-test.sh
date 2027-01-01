@@ -55,6 +55,9 @@ start() { # start <name> [docker options...] -- [server flags...]; returns nonze
   return 1
 }
 code() { curl -s -m 2 -o /dev/null -w '%{http_code}' "$@"; }
+# True only once a stopped container is really gone from the running set — a
+# failed `docker stop` can still leave a container reporting exit code 0.
+is_stopped() { [ "$(d inspect "$1" --format '{{.State.Running}}' 2>/dev/null)" = false ]; }
 
 git log --oneline -1
 if [ $# -ge 1 ]; then
@@ -71,8 +74,11 @@ if start "$A" --; then
   ok "web page" "$(code "$URL/")" 200
   ok "create a quiz" "$(code -X POST "$URL/api/quizzes")" 201
   ok "embedded questions" "$(d logs "$A" 2>&1)" source=embedded
-  d stop -t 15 "$A" >/dev/null
-  ok "clean exit on docker stop" "code $(d inspect "$A" --format '{{.State.ExitCode}}')." "code 0."
+  if d stop -t 15 "$A" >/dev/null && is_stopped "$A"; then
+    ok "clean exit on docker stop" "code $(d inspect "$A" --format '{{.State.ExitCode}}')." "code 0."
+  else
+    echo "FAIL  clean exit on docker stop: container did not stop cleanly"; fails=$((fails+1))
+  fi
 fi
 [ "$fails" -gt "$f" ] && bad="${bad:+$bad }$A"
 
@@ -89,11 +95,16 @@ fi
 f=$fails
 if start "$C" -e QUIZ_SHUTDOWN_DELAY=60s -- -shutdown-delay 4s; then
   ok "readyz before stop" "$(code "$URL/readyz")" 200
-  d stop -t 20 "$C" >/dev/null & sleep 1.5
+  d stop -t 20 "$C" >/dev/null & stop_pid=$!
+  sleep 1.5
   ok "readyz while stopping" "$(code "$URL/readyz")" 503
   ok "still serving while stopping" "$(code "$URL/healthz")" 200
-  wait $!
-  ok "flag beats variable, clean exit" "code $(d inspect "$C" --format '{{.State.ExitCode}}')." "code 0."
+  wait "$stop_pid"; stop_rc=$?
+  if [ "$stop_rc" -eq 0 ] && is_stopped "$C"; then
+    ok "flag beats variable, clean exit" "code $(d inspect "$C" --format '{{.State.ExitCode}}')." "code 0."
+  else
+    echo "FAIL  flag beats variable, clean exit: stop failed (rc $stop_rc) or container still running"; fails=$((fails+1))
+  fi
 fi
 [ "$fails" -gt "$f" ] && bad="${bad:+$bad }$C"
 
