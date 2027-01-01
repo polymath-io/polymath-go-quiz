@@ -6,11 +6,18 @@
 {
 	# No public domain to validate "localhost", so certificates come from
 	# Caddy's own internal CA (stored in the caddy-data volume) instead of a
-	# public ACME issuer. Automatic HTTPS is off because every port here is
-	# explicit: the HTTP block below redirects to {$HTTPS_PORT}, and automatic
-	# management would redirect to :443 instead.
+	# public ACME issuer. Automatic HTTPS stays fully on except for its
+	# HTTP->HTTPS redirects: disable_redirects keeps certificate issuance and
+	# renewal working while leaving every port explicit — automatic management
+	# would bind :80/:443 and redirect to :443 instead of {$HTTPS_PORT}.
 	local_certs
-	auto_https off
+	auto_https disable_redirects
+
+	# Clients connecting to an IP address send no SNI. Without this option such
+	# connections get no certificate at all (TLS alert) because certmagic can
+	# only match one by the connection's local address; with it, every
+	# no-SNI connection deterministically gets the 127.0.0.1 certificate.
+	default_sni 127.0.0.1
 
 	# The admin API (port 2019) configures Caddy at runtime and exposes metrics;
 	# nothing behind this stack needs it, so it stays off.
