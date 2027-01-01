@@ -10,10 +10,11 @@
 # the startup log, a clean exit code from `docker stop`, a mounted questions
 # file with QUIZ_QUESTIONS and JSON logs, the /readyz drain window while a
 # shutdown delay is configured, and a flag beating its environment variable.
-# Each stage runs its own uniquely named container (a per-run suffix keeps this
-# script from touching containers that existed before it started), so when a
-# check fails the end-of-run report prints the state and logs of the container
-# that failed, not whichever one happened to start last. Every stage publishes the same
+# Each stage runs its own uniquely named container (PID plus a random suffix) and
+# only containers this invocation actually started are tracked for cleanup — a
+# name collision with a leftover from an interrupted run can never delete it.
+# When a check fails, the end-of-run report prints the state and logs of the
+# container that failed, not whichever one happened to start last. Every stage publishes the same
 # host port, so each stage stops its own container before the next starts —
 # otherwise docker refuses the bind.
 #
@@ -24,8 +25,10 @@ set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
 IMG="${1:-polymath-go-quiz:smoke}"
-# Per-run suffix: cleanup must only ever remove containers this invocation created.
-A="quiz-smoke-a-$$" B="quiz-smoke-b-$$" C="quiz-smoke-c-$$"
+# PID plus randomness: two invocations sharing a container name is practically impossible.
+SUF="$$-$RANDOM"
+A="quiz-smoke-a-$SUF" B="quiz-smoke-b-$SUF" C="quiz-smoke-c-$SUF"
+CREATED="" # names docker run succeeded for; cleanup removes only these
 PORT="${SMOKE_PORT:-18083}"
 URL="http://127.0.0.1:$PORT"
 fails=0
@@ -37,7 +40,7 @@ d() { "${DOCKER[@]}" "$@"; }
 
 TMP=$(mktemp -d)
 chmod 755 "$TMP"
-cleanup() { for n in "$A" "$B" "$C"; do d rm -f "$n" >/dev/null 2>&1; done; rm -rf "$TMP"; }
+cleanup() { for n in $CREATED; do d rm -f "$n" >/dev/null 2>&1; done; rm -rf "$TMP"; }
 trap cleanup EXIT
 
 ok() { if [[ "$2" == *"$3"* ]]; then echo "PASS  $1"; else echo "FAIL  $1: got [$2], want [$3]"; fails=$((fails+1)); fi; }
@@ -47,8 +50,9 @@ start() { # start <name> [docker options...] -- [server flags...]; returns nonze
   local err=""
   if ! err=$(d run -d --name "$n" --read-only --cap-drop ALL -p "127.0.0.1:$PORT:8083" "${o[@]}" "$IMG" "$@" 2>&1); then
     echo "FAIL  container failed to start: ${err//$'\n'/ }"
-    fails=$((fails+1)); return 1
+    fails=$((fails+1)); return 1 # run failed: $n may belong to a pre-existing container — never delete it
   fi
+  CREATED="${CREATED:+$CREATED }$n" # from here on this container is ours, whatever happens next
   for _ in $(seq 50); do curl -sf -m 1 "$URL/healthz" >/dev/null && return 0; sleep 0.1; done
   echo "FAIL  server did not start"; d logs "$n" 2>&1; fails=$((fails+1))
   d stop -t 2 "$n" >/dev/null 2>&1 # free the port for the next stage
