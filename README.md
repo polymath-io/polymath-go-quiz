@@ -122,6 +122,8 @@ docker build -t polymath-go-quiz .
 docker run --rm -p 8083:8083 polymath-go-quiz
 ```
 
+To check a container end-to-end — the same checks CI runs — run `scripts/smoke-test.sh`, which builds the image and verifies health, quiz creation, the questions-file mount, JSON logs and graceful shutdown on port 18083 (`SMOKE_PORT` overrides; it uses plain `docker` where it can and falls back to `sudo docker`).
+
 Every setting is available through the `QUIZ_` environment variables above; pass them with `-e` or an env file, and remember a flag after the image name always beats its variable.
 
 **Your own questions file.** The container has no shell, so mount the YAML instead — the server only reads it, so uid 65532 needs read permission on it (a default `0644` file is enough; add `:z` to the mount on SELinux hosts):
@@ -258,7 +260,7 @@ flowchart LR
 
 ### CI workflow
 
-Five independent jobs run on every push to `main` or `dev` and on every pull request; none depends on another. Each job checks out the code and installs Go from `go.mod`; the generate and browser jobs also set up Node.js. Actions are pinned to commit SHAs, tools are pinned to the commits behind their release tags, and each job asks for read-only repository permissions only.
+Six independent jobs run on every push to `main` or `dev` and on every pull request; none depends on another. Each job checks out the code; most install Go from `go.mod`, generate and browser also set up Node.js, and image uses the Docker preinstalled on the runner. Actions are pinned to commit SHAs; govulncheck is installed by the exact commit behind its release tag; the Trivy scanner is pinned by version string and relies on Aqua's immutable releases (from March 2026 onward); each job asks for read-only repository permissions only.
 
 ```mermaid
 flowchart LR
@@ -267,10 +269,12 @@ flowchart LR
     Trigger --> browser
     Trigger --> govulncheck
     Trigger --> generate
+    Trigger --> image
 
     test --> checkTest["gofmt check, go vet,<br/>go test -race ./..."]
     lint --> checkLint["golangci-lint, pinned to v2.16.0 by commit:<br/>standard linter set plus six additions (see .golangci.yml)"]
     browser --> checkBrowser["Playwright on Chromium, driven by the e2e suite:<br/>full quiz flow incl. unknown IDs and inert markup"]
     govulncheck --> checkVuln["govulncheck, pinned to v1.11.0 by commit:<br/>fails on any reachable known vulnerability"]
     generate --> checkGen["npm install, go generate ./...,<br/>fails if the generated files changed"]
+    image --> checkImage["docker build, Trivy scan (action pinned by SHA,<br/>trivy v0.77.0), then scripts/smoke-test.sh on the running container"]
 ```
