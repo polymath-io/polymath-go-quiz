@@ -13,7 +13,10 @@ WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
 
-COPY cmd/ internal/ ./
+# COPY of a directory copies its contents, not the directory itself, so each
+# source needs its own destination or go build and go:embed cannot find them.
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
 
 # -trimpath keeps machine paths out of the binary; -s -w drops debug info and
 # DWARF. Panic traces still name functions and files via BuildID, so stripping
