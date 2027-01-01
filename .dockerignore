@@ -1,0 +1,24 @@
+# The Dockerfile copies only go.mod, go.sum, cmd/ and internal/, so this list
+# is a safety net: keep the build context small and make sure nothing local or
+# sensitive can ever end up in an image layer.
+
+# Version control and editor state.
+.git/
+.vscode/
+
+# Local planning notes — they must never ship.
+*.local.md
+
+# Node.js trees (e2e/ browser tests, api/ codegen). Huge, irrelevant here,
+# and the whole directories are excluded anyway.
+e2e/
+api/
+**/node_modules/
+
+# Build artifacts from a plain `go build` on this machine.
+/bin/
+/dist/
+quiz.com
+*.exe
+*.test
+*.out

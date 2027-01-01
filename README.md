@@ -113,6 +113,30 @@ Every flag also reads an environment variable named `QUIZ_` plus the flag name i
 QUIZ_ADDR=:9090 go run ./cmd/quiz-server
 ```
 
+### Container image
+
+The multi-stage [Dockerfile](Dockerfile) builds with `CGO_ENABLED=0` into a single static executable, then places it in `gcr.io/distroless/static-debian13`: no shell, no package manager, no C library. Both bases are pinned by digest — the container equivalent of pinning CI actions to a SHA. The image runs as uid 65532 and listens on 8083 (above the privileged range), so root is not needed.
+
+```bash
+docker build -t polymath-go-quiz .
+docker run --rm -p 8083:8083 polymath-go-quiz
+```
+
+Every setting is available through the `QUIZ_` environment variables above; pass them with `-e` or an env file, and remember a flag after the image name always beats its variable.
+
+**Your own questions file.** The container has no shell, so mount the YAML instead — the server only reads it, so uid 65532 needs read permission on it (a default `0644` file is enough; add `:z` to the mount on SELinux hosts):
+
+```bash
+docker run --rm -p 8083:8083 \
+  -v "$PWD/questions.yaml:/questions.yaml:ro" \
+  -e QUIZ_QUESTIONS=/questions.yaml \
+  polymath-go-quiz
+```
+
+**Shutdown.** `docker stop` sends SIGTERM to PID 1 — the exec-form ENTRYPOINT guarantees the binary receives it directly — then SIGKILLs after the grace period (10 s by default). The server's drain is `-shutdown-delay` (default 0) plus up to 10 s for requests in flight, with `/readyz` reporting `shutting down` meanwhile; the delay exists so upstream load balancers can stop sending new quizzes. Worst case therefore reaches the grace period itself even without a delay, so give margin: `docker stop -t 15` with no delay, and `-t <delay seconds + 10>` plus a few more when you set `QUIZ_SHUTDOWN_DELAY` — otherwise SIGKILL cuts the drain short.
+
+**Health checks and metrics.** There is no `HEALTHCHECK` (no shell or curl in the image); poll [`/healthz` and `/readyz`](#health-checks) from your orchestrator instead. Metrics stay off by default; when on, bind `QUIZ_METRICS_ADDR` where only monitoring can reach it and do not publish that port without a firewall or proxy — see [Metrics](#metrics).
+
 ### Health checks
 
 The server answers two operational endpoints on its listening port:
