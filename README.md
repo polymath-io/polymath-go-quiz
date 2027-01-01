@@ -260,7 +260,7 @@ flowchart LR
 
 ### CI workflow
 
-Six independent jobs run on every push to `main` or `dev` and on every pull request; none depends on another. Each job checks out the code; most install Go from `go.mod`, generate and browser also set up Node.js, and image uses the Docker preinstalled on the runner. Actions are pinned to commit SHAs, tools are pinned to the commits behind their release tags, and each job asks for read-only repository permissions only.
+Six independent jobs run on every push to `main` or `dev` and on every pull request; none depends on another. Each job checks out the code; most install Go from `go.mod`, generate and browser also set up Node.js, and image uses the Docker preinstalled on the runner. Actions are pinned to commit SHAs; govulncheck is installed by the exact commit behind its release tag; the Trivy scanner is pinned by version string and relies on Aqua's immutable releases (from March 2026 onward); each job asks for read-only repository permissions only.
 
 ```mermaid
 flowchart LR
