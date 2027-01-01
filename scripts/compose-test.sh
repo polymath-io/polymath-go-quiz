@@ -49,12 +49,15 @@ HTTPS_PORT=$(pick_port)
 # compose.yaml interpolates ${HTTP_PORT} and friends from the environment of the
 # process that runs it. sudo strips exported variables by default, so passing
 # them through an env file instead keeps interpolation correct on hosts where
-# the daemon socket needs root.
+# the daemon socket needs root. The subnet differs from the default one, so a
+# running stack does not overlap. The create limit gives each visitor one quiz
+# and then nothing for 100 seconds, so refills cannot blur the limit checks.
 cat > "$TMP/compose.env" <<EOF
 HTTP_PORT=$HTTP_PORT
 HTTPS_PORT=$HTTPS_PORT
-CADDY_PROXY_IP=${CADDY_PROXY_IP:-172.30.97.2}
-PROXY_SUBNET=${PROXY_SUBNET:-172.30.97.0/24}
+CADDY_PROXY_IP=172.30.98.100
+PROXY_SUBNET=172.30.98.0/24
+QUIZ_CREATE_RATE_LIMIT=0.01
 EOF
 
 git log --oneline -1
@@ -95,40 +98,19 @@ else
   ok "quiz server publishes no host port (EXPOSE alone is not publishing)" yes yes
 fi
 
-# Eight creations from eight distinct forged addresses, fast: if the proxy let a
-# visitor-supplied X-Forwarded-For through and the server believed it, every one
-# would get its own bucket and all 8 would pass. Caddy drops untrusted XFF by
-# default, so they all collapse onto one real client identity and exhaust its
-# token bucket (capacity = the rate limit) instead — some must be refused.
+# The create above used up this client's only slot. Forged addresses must not get
+# a new one: Caddy drops a visitor's own X-Forwarded-For, so all eight are refused.
 codes=()
 for i in $(seq 1 8); do
   codes+=("$(code -X POST -H "X-Forwarded-For: 198.51.100.$i" "https://127.0.0.1:$HTTPS_PORT/api/quizzes")")
 done
-joined="${codes[*]}"
-ok "faked X-Forwarded-For does not get around the limit" "$joined" "429"
-ok "...while real creates still succeed" "$joined" "201"
+ok "faked X-Forwarded-For does not get around the limit" "${codes[*]}" "429 429 429 429 429 429 429 429"
 
-# Two clients from two different addresses: exhaust one of them, then verify a
-# client from another address is unaffected — and that the limited one stays
-# limited. The host's curl above arrives via the published port; an ad-hoc
-# container on proxy-net (the caddy image already ships curl) arrives from its
-# own address. If the server did not trust Caddy's X-Forwarded-For, every
-# visitor through the proxy would collapse onto Caddy's single address and share
-# one token bucket — no check above notices that, because through the proxy all
-# visitors look alike to the server either way: Caddy drops untrusted XFF values
-# before forwarding, so forged or not, they arrive with the same peer identity.
-exhausted=""
-for _ in $(seq 1 20); do
-  if [ "$(code -X POST "https://127.0.0.1:$HTTPS_PORT/api/quizzes")" = 429 ]; then exhausted=yes; break; fi
-done
-if [ -n "$exhausted" ]; then
-  other=$(d compose -p "$PROJECT" run --rm caddy sh -c "curl -sk -m 3 -o /dev/null -w '%{http_code}' -X POST https://localhost:$HTTPS_PORT/api/quizzes --resolve localhost:$HTTPS_PORT:${CADDY_PROXY_IP:-172.30.97.2}" 2>/dev/null)
-  ok "a client from another address still creates while the first is limited" "$other" 201
-  ok "...while the limited client stays limited" "$(code -X POST "https://127.0.0.1:$HTTPS_PORT/api/quizzes")" 429
-else
-  echo "FAIL  could not exhaust one client's create limit within 20 requests"
-  fails=$((fails+1))
-fi
+# A second visitor: curl inside the caddy container arrives from 127.0.0.1, not
+# from the address this host has. Without QUIZ_TRUSTED_PROXY all visitors share
+# Caddy's address and one limit, and this create is refused too.
+other=$(dc exec -T caddy curl -sk -m 3 -o /dev/null -w '%{http_code}' -X POST "https://127.0.0.1:$HTTPS_PORT/api/quizzes")
+ok "a visitor from another address can still create" "$other" 201
 
 qid=$(dc ps -q quiz-server)
 if dc stop quiz-server >/dev/null 2>&1; then
@@ -140,15 +122,7 @@ else
   fails=$((fails+1))
 fi
 
-# --rmi local removes the images this run built under its project name, so they
-# do not pile up between runs (every run has a different name by design).
-if dc down --volumes --remove-orphans --rmi local >/dev/null && [ "$(d ps -aq --filter "label=com.docker.compose.project=$PROJECT" | wc -l)" = 0 ]; then
-  ok "down removes every container and volume of this project" yes yes
-else
-  echo "FAIL  down left containers behind:"; d ps -a --filter "label=com.docker.compose.project=$PROJECT"
-  fails=$((fails+1))
-fi
-
+# Report before "down": afterwards there are no containers left to read logs from.
 if [ "$fails" -gt 0 ]; then
   echo
   echo "$fails check(s) FAILED — state and last logs of the stack:"
@@ -157,6 +131,15 @@ if [ "$fails" -gt 0 ]; then
     echo "--- $svc ---"
     d compose -p "$PROJECT" logs --no-color "$svc" 2>&1 | tail -n 30
   done
+  exit 1
+fi
+
+# --rmi local removes the images this run built under its project name, so they
+# do not pile up between runs (every run has a different name by design).
+if dc down --volumes --remove-orphans --rmi local >/dev/null && [ "$(d ps -aq --filter "label=com.docker.compose.project=$PROJECT" | wc -l)" = 0 ]; then
+  ok "down removes every container and volume of this project" yes yes
+else
+  echo "FAIL  down left containers behind:"; d ps -a --filter "label=com.docker.compose.project=$PROJECT"
   exit 1
 fi
 
