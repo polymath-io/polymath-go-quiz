@@ -38,6 +38,11 @@ const DefaultMaxQuizzesPerAddress = 10
 // or when it has expired — handlers map it to a 404, never to a server error.
 var ErrSessionNotFound = errors.New("session not found")
 
+// ErrStaleWrite reports that Save lost a race: another writer changed the session
+// first, so this write must not land. The store decides it inside one atomic step;
+// handlers map it to the API's 409 "reload" where they can describe it.
+var ErrStaleWrite = errors.New("stale write")
+
 // ErrTooManySessions is returned by NewSession when the store is full.
 var ErrTooManySessions = errors.New("too many open quizzes")
 
@@ -73,23 +78,22 @@ type Session struct {
 // loops — belongs to its caller that starts it. The contract:
 //
 //   - Every method takes a context and must stop waiting on it. net/http cancels
-//     the request context when the visitor leaves or the server shuts down, so
-//     an implementation backed by a database aborts its query instead of hanging
-//     on it; MemoryStore never blocks at all.
+//     the request context when the client disconnects or the handler returns;
+//     Server.Shutdown lets in-flight requests finish instead, so a database-
+//     backed implementation may serve one more query per request while draining.
 //   - Errors are returned, never panicked with: an infrastructure failure (a
 //     slow or unreachable store) surfaces as the API's 500 "internal server
-//     error", while ErrSessionNotFound is the only "gone" answer, kept distinct
-//     so a failing database cannot be mistaken for missing quizzes.
-//   - Locking and consistency are implementation details. MemoryStore protects
-//     everything with one mutex; a shared store will use transactions or a
-//     version column, and must reject a stale Save with an error the handler can
-//     map to "reload the quiz".
+//     error", ErrSessionNotFound is the only "gone" answer so a failing database
+//     cannot be mistaken for missing quizzes, and ErrStaleWrite means someone
+//     else saved first — handlers that can describe it map it to "reload".
+//   - Locking and consistency are implementation details. MemoryStore guards its
+//     registry with one mutex while each Quiz locks its own fields; a shared
+//     store will use transactions or a version column inside Save instead.
 //
 // A Get result may be mutated by the caller (handlers answer questions through
 // it) but the store never sees those mutations unless Save is called. Every
 // mutating handler path ends in Save, and the fake-store tests prove they do.
 type QuizStore interface {
-	// NewSession stores a fresh quiz over questions and returns its live session.
 	NewSession(ctx context.Context, questions []quiz.Question, address string) (*Session, error)
 
 	// Get returns the session for id, or ErrSessionNotFound when it is missing or
@@ -98,9 +102,8 @@ type QuizStore interface {
 
 	// Save persists the mutations a handler made to a session obtained from Get,
 	// so other readers of the store see them. MemoryStore's sessions are already
-	// live in its map, so it has nothing to persist and returns nil; a database-
-	// backed store compares versions inside one step and fails when another writer
-	// got there first.
+	// live in its map and returns nil; a database-backed store compares versions
+	// inside one step and answers ErrStaleWrite when another writer got there first.
 	Save(ctx context.Context, session *Session) error
 }
 
@@ -212,7 +215,6 @@ func (s *MemoryStore) removeSessionLocked(id string) {
 // when the caller's /48 subnet is full, and ErrTooManySessions when the store is
 // full even after expired sessions are removed.
 func (s *MemoryStore) NewSession(_ context.Context, questions []quiz.Question, address string) (*Session, error) {
-	// ctx is ignored: the map never blocks.
 	if err := quiz.ValidateQuestions(questions); err != nil {
 		return nil, err
 	}
@@ -267,7 +269,6 @@ func (s *MemoryStore) NewSession(_ context.Context, questions []quiz.Question, a
 }
 
 func (s *MemoryStore) Get(_ context.Context, id string) (*Session, error) {
-	// ctx is ignored: the map never blocks.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

@@ -180,8 +180,7 @@ func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizReques
 }
 
 func (s *APIServer) GetQuiz(ctx context.Context, request api.GetQuizRequestObject) (api.GetQuizResponseObject, error) {
-	// Missing and expired answer the same 404 they always did; any other error
-	// (an unreachable store, say) falls through to the generated error path's 500.
+	// Missing and expired answer the same 404; any other error becomes a 500.
 	session, err := s.store.Get(ctx, request.QuizId)
 	if errors.Is(err, ErrSessionNotFound) {
 		return api.GetQuiz404JSONResponse(notFoundBody), nil
@@ -200,8 +199,7 @@ func (s *APIServer) GetQuiz(ctx context.Context, request api.GetQuizRequestObjec
 }
 
 func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRequestObject) (api.SubmitAnswerResponseObject, error) {
-	// Missing and expired answer the same 404 they always did; any other error
-	// falls through to the generated error path's 500.
+	// Missing and expired answer the same 404; any other error becomes a 500.
 	session, err := s.store.Get(ctx, request.QuizId)
 	if errors.Is(err, ErrSessionNotFound) {
 		return api.SubmitAnswer404JSONResponse(notFoundBody), nil
@@ -216,12 +214,13 @@ func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRe
 	outcome := session.Quiz.SubmitAnswer(int(request.Body.QuestionNumber), request.Body.Answer)
 	switch outcome.Result {
 	case quiz.SubmitAccepted:
-		// The answer changed the stored quiz; hand the new state back to the store
-		// before answering, or readers that do not share this process would keep
-		// seeing the question the visitor just answered. Finishing needs no further
-		// bookkeeping: the finished quiz stays in the store and keeps counting
-		// against its address's allowance until a later creation drops it.
+		// The answer changed the caller's copy of the quiz; hand it back to the
+		// store before answering. A refused save never loops: one attempt per
+		// request, and a lost race answers like a stale question number.
 		if err := s.store.Save(ctx, session); err != nil {
+			if errors.Is(err, ErrStaleWrite) {
+				return api.SubmitAnswer409JSONResponse{Message: "that answer is not for the current question; reload the quiz"}, nil
+			}
 			return nil, fmt.Errorf("save quiz: %w", err)
 		}
 
@@ -246,8 +245,7 @@ func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRe
 }
 
 func (s *APIServer) RestartQuiz(ctx context.Context, request api.RestartQuizRequestObject) (api.RestartQuizResponseObject, error) {
-	// Missing and expired answer the same 404 they always did; any other error
-	// falls through to the generated error path's 500.
+	// Missing and expired answer the same 404; any other error becomes a 500.
 	session, err := s.store.Get(ctx, request.QuizId)
 	if errors.Is(err, ErrSessionNotFound) {
 		return api.RestartQuiz404JSONResponse(notFoundBody), nil
@@ -256,10 +254,9 @@ func (s *APIServer) RestartQuiz(ctx context.Context, request api.RestartQuizRequ
 		return nil, fmt.Errorf("get quiz: %w", err)
 	}
 
-	// Restarting resets no allowance: the quiz stays stored, counts against its
-	// address's allowance like any other, and an unfinished quiz — a restarted one
-	// included — is never dropped to make room for a new one. The reset did change
-	// the stored quiz, so the store gets it back before the answer goes out.
+	// Restarting resets no allowance: the quiz stays stored like any other. A lost
+	// save race stays a plain failure here — the spec documents no 409 for restart,
+	// and one attempt per request means nothing can retry forever.
 	spec, status := session.Quiz.Restart()
 	if err := s.store.Save(ctx, session); err != nil {
 		return nil, fmt.Errorf("save quiz: %w", err)
