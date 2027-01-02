@@ -15,9 +15,8 @@ import (
 	"quiz.com/internal/quiz"
 )
 
-// getSession is the tests' Get: the store interface answers with an error
-// instead of a bool, and found keeps what the old signature reported. Any other
-// error than "not found" fails the test at once.
+// getSession keeps the old (session, ok) shape; any error but "not found"
+// fails the test at once.
 func getSession(t *testing.T, s QuizStore, id string) (*Session, bool) {
 	t.Helper()
 
