@@ -34,6 +34,10 @@ const DefaultMaxSessions = 10000
 // behind NAT, for example).
 const DefaultMaxQuizzesPerAddress = 10
 
+// ErrSessionNotFound is returned by Get when no session with that ID exists,
+// or when it has expired — handlers map it to a 404, never to a server error.
+var ErrSessionNotFound = errors.New("session not found")
+
 // ErrTooManySessions is returned by NewSession when the store is full.
 var ErrTooManySessions = errors.New("too many open quizzes")
 
@@ -63,6 +67,44 @@ type Session struct {
 	address   string
 	createdAt time.Time
 }
+
+// QuizStore holds quiz state by session ID. Handlers use only these three
+// methods; everything else a concrete store offers — counters, limits, cleanup
+// loops — belongs to its caller that starts it. The contract:
+//
+//   - Every method takes a context and must stop waiting on it. net/http cancels
+//     the request context when the visitor leaves or the server shuts down, so
+//     an implementation backed by a database aborts its query instead of hanging
+//     on it; MemoryStore never blocks at all.
+//   - Errors are returned, never panicked with: an infrastructure failure (a
+//     slow or unreachable store) surfaces as the API's 500 "internal server
+//     error", while ErrSessionNotFound is the only "gone" answer, kept distinct
+//     so a failing database cannot be mistaken for missing quizzes.
+//   - Locking and consistency are implementation details. MemoryStore protects
+//     everything with one mutex; a shared store will use transactions or a
+//     version column, and must reject a stale Save with an error the handler can
+//     map to "reload the quiz".
+//
+// A Get result may be mutated by the caller (handlers answer questions through
+// it) but the store never sees those mutations unless Save is called. Every
+// mutating handler path ends in Save, and the fake-store tests prove they do.
+type QuizStore interface {
+	// NewSession stores a fresh quiz over questions and returns its live session.
+	NewSession(ctx context.Context, questions []quiz.Question, address string) (*Session, error)
+
+	// Get returns the session for id, or ErrSessionNotFound when it is missing or
+	// has expired. Reading counts as activity: implementations may refresh expiry.
+	Get(ctx context.Context, id string) (*Session, error)
+
+	// Save persists the mutations a handler made to a session obtained from Get,
+	// so other readers of the store see them. MemoryStore's sessions are already
+	// live in its map, so it has nothing to persist and returns nil; a database-
+	// backed store compares versions inside one step and fails when another writer
+	// got there first.
+	Save(ctx context.Context, session *Session) error
+}
+
+var _ QuizStore = (*MemoryStore)(nil)
 
 // MemoryStore manages sessions by ID and protects the registry with a mutex.
 type MemoryStore struct {
@@ -169,7 +211,8 @@ func (s *MemoryStore) removeSessionLocked(id string) {
 // every stored quiz of the address is unfinished — ErrTooManyQuizzesPerIPv6_48
 // when the caller's /48 subnet is full, and ErrTooManySessions when the store is
 // full even after expired sessions are removed.
-func (s *MemoryStore) NewSession(questions []quiz.Question, address string) (*Session, error) {
+func (s *MemoryStore) NewSession(_ context.Context, questions []quiz.Question, address string) (*Session, error) {
+	// ctx is ignored: the map never blocks.
 	if err := quiz.ValidateQuestions(questions); err != nil {
 		return nil, err
 	}
@@ -223,27 +266,35 @@ func (s *MemoryStore) NewSession(questions []quiz.Question, address string) (*Se
 	return session, nil
 }
 
-func (s *MemoryStore) Get(id string) (*Session, bool) {
+func (s *MemoryStore) Get(_ context.Context, id string) (*Session, error) {
+	// ctx is ignored: the map never blocks.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	now := time.Now()
 	session, ok := s.sessions[id]
 	if !ok {
-		return nil, false
+		return nil, ErrSessionNotFound
 	}
 
 	if !now.Before(session.ExpiresAt) {
 		s.removeSessionLocked(id)
 
-		return nil, false
+		return nil, ErrSessionNotFound
 	}
 
 	// Any use of the quiz counts as activity: push the expiry out so an active
 	// session is not dropped mid-quiz.
 	session.ExpiresAt = now.Add(s.ttl())
 
-	return session, ok
+	return session, nil
+}
+
+// Save has nothing to do for this implementation: Get handed out the stored
+// pointer, so mutations are already visible to every reader. It exists because
+// QuizStore requires it — a shared store cannot work on live pointers.
+func (s *MemoryStore) Save(_ context.Context, _ *Session) error {
+	return nil
 }
 
 // Count returns how many quizzes the store currently holds.

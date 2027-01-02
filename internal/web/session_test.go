@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,9 +15,23 @@ import (
 	"quiz.com/internal/quiz"
 )
 
+// getSession is the tests' Get: the store interface answers with an error
+// instead of a bool, and found keeps what the old signature reported. Any other
+// error than "not found" fails the test at once.
+func getSession(t *testing.T, s QuizStore, id string) (*Session, bool) {
+	t.Helper()
+
+	session, err := s.Get(context.Background(), id)
+	if err != nil && !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("Get(%q): unexpected error: %v", id, err)
+	}
+
+	return session, err == nil
+}
+
 func Test_QuizStoreCreateAndGet(t *testing.T) {
 	var store MemoryStore
-	session, err := store.NewSession([]quiz.Question{{
+	session, err := store.NewSession(context.Background(), []quiz.Question{{
 		Prompt:        "Pick a letter",
 		CorrectAnswer: "a",
 		Options:       []string{"a", "b"},
@@ -52,7 +67,7 @@ func Test_QuizStoreCreateAndGet(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := store.Get(tt.id)
+			got, ok := getSession(t, &store, tt.id)
 			if ok != tt.wantFound {
 				t.Fatalf("Get(%q) found = %t, want %t", tt.id, ok, tt.wantFound)
 			}
@@ -80,7 +95,7 @@ func Test_QuizStoreRejectsInvalidQuestions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var store MemoryStore
-			session, err := store.NewSession(tt.questions, "")
+			session, err := store.NewSession(context.Background(), tt.questions, "")
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("NewSession() error = %v, want %v", err, tt.wantErr)
 			}
@@ -118,7 +133,7 @@ func Test_QuizStoreGetExpiresSessions(t *testing.T) {
 			session := &Session{ID: "test-session", ExpiresAt: tt.expiresAt}
 			store := MemoryStore{sessions: map[string]*Session{session.ID: session}}
 
-			got, ok := store.Get(session.ID)
+			got, ok := getSession(t, &store, session.ID)
 			if ok != tt.wantFound {
 				t.Fatalf("Get() found = %t, want %t", ok, tt.wantFound)
 			}
@@ -185,7 +200,7 @@ func Test_QuizStoreCleanupExpired(t *testing.T) {
 			}
 
 			for _, tc := range tt.sessions {
-				got, ok := store.Get(tc.id)
+				got, ok := getSession(t, &store, tc.id)
 				if ok != tc.wantPresent {
 					t.Errorf("Get(%q) found = %t, want %t", tc.id, ok, tc.wantPresent)
 				}
@@ -225,12 +240,12 @@ func Test_QuizStoreCreatesIndependentSessions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var store MemoryStore
-			first, err := store.NewSession(questions, "")
+			first, err := store.NewSession(context.Background(), questions, "")
 			if err != nil {
 				t.Fatalf("NewSession() for first session error = %v", err)
 			}
 
-			second, err := store.NewSession(questions, "")
+			second, err := store.NewSession(context.Background(), questions, "")
 			if err != nil {
 				t.Fatalf("NewSession() for second session error = %v", err)
 			}
@@ -316,7 +331,7 @@ func Test_QuizStoreCapsSessions(t *testing.T) {
 				store.sessions[id] = &Session{ID: id, ExpiresAt: expiresAt}
 			}
 
-			session, err := store.NewSession(questions, "")
+			session, err := store.NewSession(context.Background(), questions, "")
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("NewSession() error = %v, want %v", err, tt.wantErr)
 			}
@@ -340,7 +355,7 @@ func Test_QuizStoreResetsExpiryOnUse(t *testing.T) {
 	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red"}}}
 
 	store := &MemoryStore{TTL: 100 * time.Millisecond, sessions: map[string]*Session{}}
-	session, err := store.NewSession(questions, "")
+	session, err := store.NewSession(context.Background(), questions, "")
 	if err != nil {
 		t.Fatalf("NewSession() error = %v", err)
 	}
@@ -352,7 +367,7 @@ func Test_QuizStoreResetsExpiryOnUse(t *testing.T) {
 	// A use inside the window must re-anchor the expiry to now+TTL, which is
 	// strictly later than the expiry assigned at creation: an active quiz is
 	// never dropped for lack of recent use.
-	got, ok := store.Get(session.ID)
+	got, ok := getSession(t, store, session.ID)
 	if !ok {
 		t.Fatal("Get() inside the window lost the session")
 	}
@@ -371,18 +386,18 @@ func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
 
 	store := &MemoryStore{MaxPerAddress: 2, sessions: map[string]*Session{}}
 
-	first, err := store.NewSession(questions, "192.0.2.1")
+	first, err := store.NewSession(context.Background(), questions, "192.0.2.1")
 	if err != nil {
 		t.Fatalf("first session from one address: %v", err)
 	}
-	second, err := store.NewSession(questions, "192.0.2.1")
+	second, err := store.NewSession(context.Background(), questions, "192.0.2.1")
 	if err != nil {
 		t.Fatalf("second session from the same address: %v", err)
 	}
 
 	// The third quiz from the same address is rejected even though the store
 	// as a whole has plenty of room left.
-	third, err := store.NewSession(questions, "192.0.2.1")
+	third, err := store.NewSession(context.Background(), questions, "192.0.2.1")
 	if !errors.Is(err, ErrTooManyQuizzesPerAddress) {
 		t.Fatalf("third session from the same address: error = %v, want ErrTooManyQuizzesPerAddress", err)
 	}
@@ -391,11 +406,11 @@ func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
 	}
 
 	// A different address is unaffected by one address holding its share.
-	other, err := store.NewSession(questions, "198.51.100.42")
+	other, err := store.NewSession(context.Background(), questions, "198.51.100.42")
 	if err != nil {
 		t.Fatalf("session from a different address: %v", err)
 	}
-	if _, ok := store.Get(other.ID); !ok {
+	if _, ok := getSession(t, store, other.ID); !ok {
 		t.Error("Get() lost the session of a different address")
 	}
 
@@ -407,7 +422,7 @@ func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
 		t.Fatalf("CleanupExpired() removed %d, want 2", removed)
 	}
 
-	replacement, err := store.NewSession(questions, "192.0.2.1")
+	replacement, err := store.NewSession(context.Background(), questions, "192.0.2.1")
 	if err != nil {
 		t.Fatalf("session from an address whose quizzes all expired: %v", err)
 	}
@@ -419,7 +434,7 @@ func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
 	// blocked by any address allowance.
 	store = &MemoryStore{MaxPerAddress: 1, sessions: map[string]*Session{}}
 	for i := range 5 {
-		if _, err := store.NewSession(questions, ""); err != nil {
+		if _, err := store.NewSession(context.Background(), questions, ""); err != nil {
 			t.Fatalf("unattributed session %d: %v", i, err)
 		}
 	}
@@ -427,7 +442,7 @@ func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
 	// A negative cap disables the per-address limit entirely.
 	store = &MemoryStore{MaxPerAddress: -1}
 	for i := range 50 {
-		if _, err := store.NewSession(questions, "192.0.2.1"); err != nil {
+		if _, err := store.NewSession(context.Background(), questions, "192.0.2.1"); err != nil {
 			t.Fatalf("unlimited per-address session %d: %v", i, err)
 		}
 	}
@@ -463,17 +478,17 @@ func Test_QuizStoreCountsEveryStoredQuizTowardAddressAllowance(t *testing.T) {
 	const addr = "192.0.2.1"
 	const otherAddr = "198.51.100.42"
 
-	other, err := store.NewSession(questions, otherAddr)
+	other, err := store.NewSession(context.Background(), questions, otherAddr)
 	if err != nil {
 		t.Fatalf("NewSession() from another address before the loop: %v", err)
 	}
-	if _, ok := store.Get(other.ID); !ok {
+	if _, ok := getSession(t, store, other.ID); !ok {
 		t.Fatal("Get() lost the other address's session")
 	}
 
 	var created []*Session
 	for i := range rounds {
-		session, err := store.NewSession(questions, addr)
+		session, err := store.NewSession(context.Background(), questions, addr)
 		if err != nil {
 			t.Fatalf("NewSession() #%d from one address: %v", i+1, err)
 		}
@@ -488,7 +503,7 @@ func Test_QuizStoreCountsEveryStoredQuizTowardAddressAllowance(t *testing.T) {
 
 		if i == 2*allowance-1 {
 			// Midway through the cycle, another address is never locked out.
-			if _, err := store.NewSession(questions, otherAddr); err != nil {
+			if _, err := store.NewSession(context.Background(), questions, otherAddr); err != nil {
 				t.Fatalf("NewSession() from a different address during the loop: %v", err)
 			}
 		}
@@ -503,18 +518,18 @@ func Test_QuizStoreCountsEveryStoredQuizTowardAddressAllowance(t *testing.T) {
 	// The oldest finished quizzes were dropped as room was needed; the newest
 	// allowance's worth is what remains.
 	for _, session := range created[:rounds-allowance] {
-		if _, ok := store.Get(session.ID); ok {
+		if _, ok := getSession(t, store, session.ID); ok {
 			t.Errorf("Get(%q) found a quiz that should have been dropped to make room", session.ID)
 		}
 	}
 	for i := rounds - allowance; i < rounds; i++ {
-		if _, ok := store.Get(created[i].ID); !ok {
+		if _, ok := getSession(t, store, created[i].ID); !ok {
 			t.Errorf("Get(%q) lost a recent quiz the address still holds", created[i].ID)
 		}
 	}
 
 	// Another address can still create one after all that cycling.
-	if _, err := store.NewSession(questions, otherAddr); err != nil {
+	if _, err := store.NewSession(context.Background(), questions, otherAddr); err != nil {
 		t.Fatalf("NewSession() from a different address after the loop: %v", err)
 	}
 }
@@ -531,7 +546,7 @@ func Test_QuizStoreFinishedVisitorAlwaysCanStartNewQuizzes(t *testing.T) {
 	const addr = "192.0.2.1"
 
 	for round := range 6 {
-		session, err := store.NewSession(questions, addr)
+		session, err := store.NewSession(context.Background(), questions, addr)
 		if err != nil {
 			t.Fatalf("NewSession() in round %d for a visitor who finished everything: %v", round+1, err)
 		}
@@ -557,11 +572,11 @@ func Test_QuizStoreEvictsOldestFinishedToMakeRoom(t *testing.T) {
 	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red", "blue"}}}
 	const addr = "192.0.2.1"
 
-	first, err := store.NewSession(questions, addr)
+	first, err := store.NewSession(context.Background(), questions, addr)
 	if err != nil {
 		t.Fatalf("NewSession() first: %v", err)
 	}
-	second, err := store.NewSession(questions, addr)
+	second, err := store.NewSession(context.Background(), questions, addr)
 	if err != nil {
 		t.Fatalf("NewSession() second: %v", err)
 	}
@@ -576,7 +591,7 @@ func Test_QuizStoreEvictsOldestFinishedToMakeRoom(t *testing.T) {
 	second.Quiz.SubmitAnswer(1, "red")
 
 	// The next quiz drops the older finished one to make room.
-	third, err := store.NewSession(questions, addr)
+	third, err := store.NewSession(context.Background(), questions, addr)
 	if err != nil {
 		t.Fatalf("NewSession() third: %v", err)
 	}
@@ -584,13 +599,13 @@ func Test_QuizStoreEvictsOldestFinishedToMakeRoom(t *testing.T) {
 		t.Fatal("NewSession() returned the ID of an existing quiz")
 	}
 
-	if _, ok := store.Get(first.ID); ok {
+	if _, ok := getSession(t, store, first.ID); ok {
 		t.Error("the oldest finished quiz was not dropped to make room for a new one")
 	}
-	if _, ok := store.Get(second.ID); !ok {
+	if _, ok := getSession(t, store, second.ID); !ok {
 		t.Error("the newer finished quiz was dropped instead of the oldest one")
 	}
-	if got, ok := store.Get(third.ID); !ok || got.ID != third.ID {
+	if got, ok := getSession(t, store, third.ID); !ok || got.ID != third.ID {
 		t.Errorf("Get(%q) after creation: found = %t, want the new quiz", third.ID, ok)
 	}
 }
@@ -604,7 +619,7 @@ func Test_QuizStoreNeverEvictsUnfinishedQuizzesToMakeRoom(t *testing.T) {
 	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red", "blue"}}}
 	const addr = "192.0.2.1"
 
-	first, err := store.NewSession(questions, addr)
+	first, err := store.NewSession(context.Background(), questions, addr)
 	if err != nil {
 		t.Fatalf("NewSession() first: %v", err)
 	}
@@ -617,12 +632,12 @@ func Test_QuizStoreNeverEvictsUnfinishedQuizzesToMakeRoom(t *testing.T) {
 
 	// The only quiz this address holds is unfinished: creating one more must be
 	// refused with ErrTooManyQuizzesPerAddress.
-	if _, err := store.NewSession(questions, addr); !errors.Is(err, ErrTooManyQuizzesPerAddress) {
+	if _, err := store.NewSession(context.Background(), questions, addr); !errors.Is(err, ErrTooManyQuizzesPerAddress) {
 		t.Fatalf("NewSession() with only an unfinished quiz stored: error = %v, want ErrTooManyQuizzesPerAddress", err)
 	}
 
 	// ...and the restarted quiz survived the refused creation.
-	got, ok := store.Get(first.ID)
+	got, ok := getSession(t, store, first.ID)
 	if !ok {
 		t.Fatal("Get() lost the restarted quiz after a refused creation")
 	}
@@ -652,7 +667,7 @@ func Test_QuizStoreConcurrentQuizzesShareOneQuestionCopy(t *testing.T) {
 		go func(w int) {
 			defer wg.Done()
 
-			session, err := store.NewSession(shared, fmt.Sprintf("198.51.100.%d:5000", w))
+			session, err := store.NewSession(context.Background(), shared, fmt.Sprintf("198.51.100.%d:5000", w))
 			if err != nil {
 				errCh <- fmt.Errorf("worker %d: create session: %w", w, err)
 				return
@@ -730,15 +745,15 @@ func Test_QuizStoreGroupIndexMatchesStore(t *testing.T) {
 	const bob = "2001:db8:0:1::/64"
 
 	for range 2 {
-		if _, err := store.NewSession(questions, alice); err != nil {
+		if _, err := store.NewSession(context.Background(), questions, alice); err != nil {
 			t.Fatalf("create for Alice: %v", err)
 		}
 	}
-	bobQuiz, err := store.NewSession(questions, bob)
+	bobQuiz, err := store.NewSession(context.Background(), questions, bob)
 	if err != nil {
 		t.Fatalf("create for Bob: %v", err)
 	}
-	if _, err := store.NewSession(questions, ""); err != nil {
+	if _, err := store.NewSession(context.Background(), questions, ""); err != nil {
 		t.Fatalf("unattributed create: %v", err)
 	}
 	assertIndexMatchesStore(t, store)
@@ -746,7 +761,7 @@ func Test_QuizStoreGroupIndexMatchesStore(t *testing.T) {
 	// Expiry through Get and bulk cleanup take the sessions — and their index
 	// entries — out; a fresh creation afterwards starts clean.
 	bobQuiz.ExpiresAt = time.Now().Add(-time.Second)
-	if found, _ := store.Get(bobQuiz.ID); found != nil {
+	if found, _ := getSession(t, store, bobQuiz.ID); found != nil {
 		t.Fatal("Get() returned an expired session")
 	}
 	store.CleanupExpired(time.Now().Add(time.Hour))
@@ -755,23 +770,23 @@ func Test_QuizStoreGroupIndexMatchesStore(t *testing.T) {
 		t.Fatalf("cleanup left %d sessions and %d index entries behind", len(store.sessions), len(store.byGroup))
 	}
 
-	fresh, err := store.NewSession(questions, alice)
+	fresh, err := store.NewSession(context.Background(), questions, alice)
 	if err != nil {
 		t.Fatalf("create after cleanup: %v", err)
 	}
 	assertIndexMatchesStore(t, store)
-	if got, ok := store.Get(fresh.ID); !ok || got.ID != fresh.ID {
+	if got, ok := getSession(t, store, fresh.ID); !ok || got.ID != fresh.ID {
 		t.Error("the quiz created after cleanup is not reachable")
 	}
 
 	// Eviction: dropping the oldest finished quiz to make room unlists it too.
 	evicting := &MemoryStore{MaxPerAddress: 1}
-	first, err := evicting.NewSession(questions, alice)
+	first, err := evicting.NewSession(context.Background(), questions, alice)
 	if err != nil {
 		t.Fatalf("eviction setup create: %v", err)
 	}
 	first.Quiz.SubmitAnswer(1, "a")
-	if _, err := evicting.NewSession(questions, alice); err != nil {
+	if _, err := evicting.NewSession(context.Background(), questions, alice); err != nil {
 		t.Fatalf("create that drops the finished quiz: %v", err)
 	}
 	assertIndexMatchesStore(t, evicting)
@@ -783,31 +798,31 @@ func Test_QuizStoreGroupIndexMatchesStore(t *testing.T) {
 func Test_QuizStoreLimitsQuizzesPerIPv6Subnet(t *testing.T) {
 	store := &MemoryStore{MaxPerIPv6_48: 2}
 
-	alice, err := store.NewSession(apiTestQuestions, "2001:db8:0:1::/64")
+	alice, err := store.NewSession(context.Background(), apiTestQuestions, "2001:db8:0:1::/64")
 	if err != nil {
 		t.Fatalf("first visitor in the subnet: %v", err)
 	}
-	bob, err := store.NewSession(apiTestQuestions, "2001:db8:0:2::/64")
+	bob, err := store.NewSession(context.Background(), apiTestQuestions, "2001:db8:0:2::/64")
 	if err != nil {
 		t.Fatalf("second visitor in the subnet: %v", err)
 	}
 
 	// A third address inside the same /48 is refused while none has expired...
-	if _, err := store.NewSession(apiTestQuestions, "2001:db8:0:3::/64"); !errors.Is(err, ErrTooManyQuizzesPerIPv6_48) {
+	if _, err := store.NewSession(context.Background(), apiTestQuestions, "2001:db8:0:3::/64"); !errors.Is(err, ErrTooManyQuizzesPerIPv6_48) {
 		t.Fatalf("third visitor in the full subnet: err = %v, want ErrTooManyQuizzesPerIPv6_48", err)
 	}
 
 	// ...until one expires: the next creation drops that expired quiz instead...
 	bob.ExpiresAt = time.Now().Add(-time.Second)
-	if _, err := store.NewSession(apiTestQuestions, "2001:db8:0:3::/64"); err != nil {
+	if _, err := store.NewSession(context.Background(), apiTestQuestions, "2001:db8:0:3::/64"); err != nil {
 		t.Fatalf("create after the subnet had an expired quiz: %v", err)
 	}
-	if found, _ := store.Get(alice.ID); found == nil {
+	if found, _ := getSession(t, store, alice.ID); found == nil {
 		t.Error("the subnet's live quizzes were dropped to make room")
 	}
 
 	// ...and a visitor in another /48 is never blocked by a full one.
-	if _, err := store.NewSession(apiTestQuestions, "2001:db8:1::/64"); err != nil {
+	if _, err := store.NewSession(context.Background(), apiTestQuestions, "2001:db8:1::/64"); err != nil {
 		t.Fatalf("visitor in another subnet: %v", err)
 	}
 }
@@ -820,7 +835,7 @@ func Test_QuizStoreFinishedVisitorCanJoinAFullSubnet(t *testing.T) {
 		store := &MemoryStore{MaxPerAddress: perAddress, MaxPerIPv6_48: 2}
 		sessions := map[string]*Session{}
 		for _, address := range []string{"2001:db8:0:8::/64", "2001:db8:0:9::/64"} {
-			session, err := store.NewSession(apiTestQuestions, address)
+			session, err := store.NewSession(context.Background(), apiTestQuestions, address)
 			if err != nil {
 				t.Fatalf("create for %s: %v", address, err)
 			}
@@ -829,13 +844,13 @@ func Test_QuizStoreFinishedVisitorCanJoinAFullSubnet(t *testing.T) {
 			sessions[address] = session
 		}
 
-		if _, err := store.NewSession(apiTestQuestions, "2001:db8:0:9::/64"); err != nil {
+		if _, err := store.NewSession(context.Background(), apiTestQuestions, "2001:db8:0:9::/64"); err != nil {
 			t.Errorf("address cap %d: finished visitor in a full subnet: %v", perAddress, err)
 		}
-		if _, ok := store.Get(sessions["2001:db8:0:9::/64"].ID); ok {
+		if _, ok := getSession(t, store, sessions["2001:db8:0:9::/64"].ID); ok {
 			t.Errorf("address cap %d: the visitor's finished quiz was kept", perAddress)
 		}
-		if _, ok := store.Get(sessions["2001:db8:0:8::/64"].ID); !ok {
+		if _, ok := getSession(t, store, sessions["2001:db8:0:8::/64"].ID); !ok {
 			t.Errorf("address cap %d: the neighbour's quiz was dropped", perAddress)
 		}
 	}

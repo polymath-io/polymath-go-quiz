@@ -209,7 +209,7 @@ func responseKey(path, method, status string) string {
 // an internal error.
 func corruptQuiz(t *testing.T, _ http.Handler, store *MemoryStore, id string) {
 	t.Helper()
-	session, ok := store.Get(id)
+	session, ok := getSession(t, store, id)
 	if !ok {
 		t.Fatalf("quiz %s not in store", id)
 	}
@@ -221,7 +221,7 @@ func corruptQuiz(t *testing.T, _ http.Handler, store *MemoryStore, id string) {
 // error even after a restart.
 func emptyQuiz(t *testing.T, _ http.Handler, store *MemoryStore, id string) {
 	t.Helper()
-	session, ok := store.Get(id)
+	session, ok := getSession(t, store, id)
 	if !ok {
 		t.Fatalf("quiz %s not in store", id)
 	}

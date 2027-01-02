@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"fmt"
 	"testing"
 )
@@ -13,7 +14,7 @@ func Benchmark_StoreNewSessionWith10000Stored(b *testing.B) {
 	store := &MemoryStore{MaxSessions: 2_000_000}
 
 	create := func(i int) {
-		if _, err := store.NewSession(apiTestQuestions, fmt.Sprintf("%d.%d.%d.%d:5000", i>>24&255, i>>16&255, i>>8&255, i&255)); err != nil {
+		if _, err := store.NewSession(context.Background(), apiTestQuestions, fmt.Sprintf("%d.%d.%d.%d:5000", i>>24&255, i>>16&255, i>>8&255, i&255)); err != nil {
 			b.Fatalf("create session %d: %v", i, err)
 		}
 	}

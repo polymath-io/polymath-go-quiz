@@ -306,7 +306,7 @@ func Test_APIErrorsHideInternalDetails(t *testing.T) {
 				id = createAPIQuiz(t, handler)
 			}
 			if tt.corrupt {
-				session, ok := store.Get(id)
+				session, ok := getSession(t, store, id)
 				if !ok {
 					t.Fatalf("quiz %s not in store", id)
 				}

@@ -19,7 +19,7 @@ const apiBaseURL = "/api"
 // APIServer implements the generated strict-server interface on top of the
 // session store.
 type APIServer struct {
-	store     *MemoryStore
+	store     QuizStore
 	questions []quiz.Question
 }
 
@@ -54,7 +54,7 @@ func WithTrustedProxies(trustedProxyEntries []string) APIOption {
 // NewAPIHandler returns the JSON API, with routes under /api. Each request is
 // checked against the OpenAPI spec before it reaches a handler. The error is
 // only non-nil if the embedded spec cannot be loaded.
-func NewAPIHandler(store *MemoryStore, questions []quiz.Question, opts ...APIOption) (http.Handler, error) {
+func NewAPIHandler(store QuizStore, questions []quiz.Question, opts ...APIOption) (http.Handler, error) {
 	handlerOptions := apiHandlerOptions{}
 	for _, opt := range opts {
 		opt(&handlerOptions)
@@ -155,7 +155,7 @@ func apiQuizURL(id string) string {
 }
 
 func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizRequestObject) (api.CreateQuizResponseObject, error) {
-	session, err := s.store.NewSession(s.questions, clientAddressFromContext(ctx))
+	session, err := s.store.NewSession(ctx, s.questions, clientAddressFromContext(ctx))
 	if errors.Is(err, ErrTooManyQuizzesPerAddress) || errors.Is(err, ErrTooManyQuizzesPerIPv6_48) {
 		return api.CreateQuiz429JSONResponse{Message: "too many open quizzes; finish them or let them expire"}, nil
 	}
@@ -180,9 +180,14 @@ func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizReques
 }
 
 func (s *APIServer) GetQuiz(ctx context.Context, request api.GetQuizRequestObject) (api.GetQuizResponseObject, error) {
-	session, ok := s.store.Get(request.QuizId)
-	if !ok {
+	// Missing and expired answer the same 404 they always did; any other error
+	// (an unreachable store, say) falls through to the generated error path's 500.
+	session, err := s.store.Get(ctx, string(request.QuizId))
+	if errors.Is(err, ErrSessionNotFound) {
 		return api.GetQuiz404JSONResponse(notFoundBody), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get quiz: %w", err)
 	}
 
 	spec, status := session.Quiz.Snapshot()
@@ -195,9 +200,14 @@ func (s *APIServer) GetQuiz(ctx context.Context, request api.GetQuizRequestObjec
 }
 
 func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRequestObject) (api.SubmitAnswerResponseObject, error) {
-	session, ok := s.store.Get(request.QuizId)
-	if !ok {
+	// Missing and expired answer the same 404 they always did; any other error
+	// falls through to the generated error path's 500.
+	session, err := s.store.Get(ctx, string(request.QuizId))
+	if errors.Is(err, ErrSessionNotFound) {
 		return api.SubmitAnswer404JSONResponse(notFoundBody), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get quiz: %w", err)
 	}
 	if request.Body == nil {
 		return api.SubmitAnswer400JSONResponse{Message: "request body is required"}, nil
@@ -206,9 +216,15 @@ func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRe
 	outcome := session.Quiz.SubmitAnswer(int(request.Body.QuestionNumber), request.Body.Answer)
 	switch outcome.Result {
 	case quiz.SubmitAccepted:
-		// Finishing a quiz needs no store bookkeeping: the finished quiz stays in
-		// the store and keeps counting against its address's allowance, and the
-		// next creation drops it — or another finished one — to make room.
+		// The answer changed the stored quiz; hand the new state back to the store
+		// before answering, or readers that do not share this process would keep
+		// seeing the question the visitor just answered. Finishing needs no further
+		// bookkeeping: the finished quiz stays in the store and keeps counting
+		// against its address's allowance until a later creation drops it.
+		if err := s.store.Save(ctx, session); err != nil {
+			return nil, fmt.Errorf("save quiz: %w", err)
+		}
+
 		state, err := toQuizState(session.ID, outcome.Spec, outcome.Status)
 		if err != nil {
 			return nil, err
@@ -230,15 +246,25 @@ func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRe
 }
 
 func (s *APIServer) RestartQuiz(ctx context.Context, request api.RestartQuizRequestObject) (api.RestartQuizResponseObject, error) {
-	session, ok := s.store.Get(request.QuizId)
-	if !ok {
+	// Missing and expired answer the same 404 they always did; any other error
+	// falls through to the generated error path's 500.
+	session, err := s.store.Get(ctx, string(request.QuizId))
+	if errors.Is(err, ErrSessionNotFound) {
 		return api.RestartQuiz404JSONResponse(notFoundBody), nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("get quiz: %w", err)
+	}
 
-	// Restarting needs no store bookkeeping either: the quiz stays stored and
-	// counts against its address's allowance, and an unfinished quiz — a
-	// restarted one included — is never dropped to make room for a new quiz.
+	// Restarting resets no allowance: the quiz stays stored, counts against its
+	// address's allowance like any other, and an unfinished quiz — a restarted one
+	// included — is never dropped to make room for a new one. The reset did change
+	// the stored quiz, so the store gets it back before the answer goes out.
 	spec, status := session.Quiz.Restart()
+	if err := s.store.Save(ctx, session); err != nil {
+		return nil, fmt.Errorf("save quiz: %w", err)
+	}
+
 	state, err := toQuizState(session.ID, spec, status)
 	if err != nil {
 		return nil, err
