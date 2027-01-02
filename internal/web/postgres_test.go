@@ -13,45 +13,37 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The environment variables that drive the PostgreSQL-backed tests. They live in
-// a _test.go file on purpose: the production binary must never see them.
+// The test-only environment variables: unset URL means skip, QUIZ_REQUIRE_POSTGRES
+// turns that skip into a failure. Only the CI job sets it; the production binary
+// must never see these names.
 const (
-	// envTestDatabaseURL points at the database to run against. Unset means the
-	// PostgreSQL tests skip — except when the second variable says CI is watching.
 	envTestDatabaseURL = "QUIZ_TEST_DATABASE_URL"
-	// envRequirePostgres turns a missing URL into a failure instead of a skip.
-	// Only the CI job that provisions a database sets it, so a misspelled or
-	// empty variable in CI fails loudly rather than silently skipping.
 	envRequirePostgres = "QUIZ_REQUIRE_POSTGRES"
 )
 
-// postgresConn connects to the test database and closes it with the test. The URL
-// is never logged: connection strings carry passwords.
 func postgresConn(t *testing.T) *pgx.Conn {
 	t.Helper()
 
 	url := os.Getenv(envTestDatabaseURL)
 	if url == "" {
 		if os.Getenv(envRequirePostgres) != "" {
-			t.Fatalf("%s is unset even though %s=1: the CI job that requires these tests must configure a database URL", envTestDatabaseURL, envRequirePostgres)
+			t.Fatalf("%s is unset even though %s=1", envTestDatabaseURL, envRequirePostgres)
 		}
 		t.Skip("QUIZ_TEST_DATABASE_URL not set; PostgreSQL tests skipped")
 	}
 
 	conn, err := pgx.Connect(context.Background(), url)
 	if err != nil {
-		t.Fatalf("connect to the PostgreSQL test database: %v", err)
+		t.Fatalf("connect to the PostgreSQL test database: %v", err) // never log the URL: it carries passwords
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 
 	return conn
 }
 
-// freshSchema creates a randomly named schema for this test and drops it at the
-// end. Pointing QUIZ_TEST_DATABASE_URL at a database that already holds real
-// quizzes must never read from or write into them, so each test's connections pin
-// search_path to their own schema alone — which also gives every test, including
-// the concurrent one below, a genuinely empty start instead of a shared truncate.
+// freshSchema creates a randomly named schema and drops it at the end. Tests pin
+// search_path to their own schema alone, so a database holding real quizzes is
+// never touched — and every test starts from a genuinely empty schema.
 func freshSchema(t *testing.T) string {
 	t.Helper()
 
@@ -60,8 +52,7 @@ func freshSchema(t *testing.T) string {
 		t.Fatalf("generate schema name: %v", err)
 	}
 	name := "quiz_test_" + hex.EncodeToString(raw[:])
-	// The name is generated from hex bytes, so quoting is belt-and-braces.
-	schema := pgx.Identifier{name}.Sanitize()
+	schema := pgx.Identifier{name}.Sanitize() // generated from hex; quoting is belt-and-braces
 
 	conn := postgresConn(t)
 	if _, err := conn.Exec(context.Background(), "CREATE SCHEMA "+schema); err != nil {
@@ -76,9 +67,8 @@ func freshSchema(t *testing.T) string {
 	return name
 }
 
-// schemaConn connects and pins search_path to schema alone — never falling back to
-// public, so a missing table errors here instead of silently resolving to someone
-// else's real data.
+// schemaConn pins search_path to schema alone — never falling back to public, so a
+// missing table errors here instead of silently resolving to someone else's data.
 func schemaConn(t *testing.T, schema string) *pgx.Conn {
 	t.Helper()
 
@@ -91,7 +81,6 @@ func schemaConn(t *testing.T, schema string) *pgx.Conn {
 	return conn
 }
 
-// migrationFileCount is how many versioned schema files ship with this package.
 func migrationFileCount(t *testing.T) int {
 	t.Helper()
 
@@ -123,11 +112,10 @@ func migrationRowCount(t *testing.T, conn *pgx.Conn) int {
 }
 
 // Test_MigrationsApplyUnrecordedFilesAndAreIdempotent runs against a fresh, empty
-// schema — the state a brand-new database is in — and then runs again to prove a
-// fully applied database is left untouched: same count, no error.
+// schema — a brand-new database's state — then again to prove an applied one is
+// left untouched.
 func Test_MigrationsApplyUnrecordedFilesAndAreIdempotent(t *testing.T) {
-	schema := freshSchema(t)
-	conn := schemaConn(t, schema)
+	conn := schemaConn(t, freshSchema(t))
 	ctx := context.Background()
 
 	want := migrationFileCount(t)
@@ -139,7 +127,6 @@ func Test_MigrationsApplyUnrecordedFilesAndAreIdempotent(t *testing.T) {
 		t.Errorf("schema_migrations rows after applying = %d, want one per file (%d)", got, want)
 	}
 
-	// The second run must be a no-op, not an error and not new versions.
 	if err := RunMigrations(ctx, conn); err != nil {
 		t.Fatalf("re-run migrations on an applied database: %v", err)
 	}
@@ -148,11 +135,9 @@ func Test_MigrationsApplyUnrecordedFilesAndAreIdempotent(t *testing.T) {
 	}
 }
 
-// Test_MigrationsCreateTheStoreSchema pins the shape of both tables inside this
-// test's schema: every column a store implementation may rely on exists with its
-// declared type, so an accidental schema edit fails here instead of in production.
-// The foreign key from quizzes to question_sets is part of the contract too — a
-// quiz may not exist for a set nobody stored.
+// Test_MigrationsCreateTheStoreSchema pins the columns, key types, and foreign key
+// inside this test's schema, so an accidental schema edit fails here, not in
+// production. A quiz may not exist for a set nobody stored.
 func Test_MigrationsCreateTheStoreSchema(t *testing.T) {
 	schema := freshSchema(t)
 	conn := schemaConn(t, schema)
@@ -185,24 +170,20 @@ func Test_MigrationsCreateTheStoreSchema(t *testing.T) {
 		t.Fatalf("iterate the schema: %v", err)
 	}
 
-	want := map[string][]string{
-		"quizzes": {
-			"id", "address", "created_at", "expires_at", "version",
-			"spec", "status", "phase", "question_set_hash",
-		},
-		"question_sets": {"hash", "body", "created_at"},
-	}
-
-	for table, names := range want {
+	for table, wantNames := range map[string]string{
+		"quizzes":       "id address created_at expires_at version spec status phase question_set_hash",
+		"question_sets": "hash body created_at",
+	} {
+		want := strings.Fields(wantNames)
 		got, ok := columns[table]
 		if !ok {
 			t.Fatalf("table %q missing from the schema", table)
 		}
-		if len(got) != len(names) {
-			t.Errorf("table %q has %d columns (%v), want %d (%v)", table, len(got), keysOf(got), len(names), names)
+		if len(got) != len(want) {
+			t.Errorf("table %q has %d columns, want %d: got %v", table, len(got), len(want), got)
 			continue
 		}
-		for _, name := range names {
+		for _, name := range want {
 			if _, ok := got[name]; !ok {
 				t.Errorf("table %q is missing column %q", table, name)
 			}
@@ -220,8 +201,8 @@ func Test_MigrationsCreateTheStoreSchema(t *testing.T) {
 		}
 	}
 
-	// 'quizzes'::regclass resolves through the same search_path this connection
-	// uses, so it finds the table in this test's schema, not anyone else's.
+	// 'quizzes'::regclass resolves through this connection's search_path, so it
+	// finds the table in this test's schema, not anyone else's.
 	var foreignKeys int
 	err = conn.QueryRow(context.Background(), `
 		SELECT COUNT(*) FROM pg_constraint
@@ -234,14 +215,12 @@ func Test_MigrationsCreateTheStoreSchema(t *testing.T) {
 	}
 }
 
-// Test_MigrationsConcurrentRunnersOnAColdDatabase simulates two servers
-// cold-starting on a genuinely empty database — no tables at all, which is what a
-// brand-new database looks like. Both run the schema bootstrap before anything can
-// hold a lock; unserialised they collide inside PostgreSQL's own catalog (a
-// duplicate key on pg_type_typname_nsp_index). With every step under one advisory
-// lock in one transaction, one runner applies everything and the other waits, then
-// finds it all recorded. This is the property that lets PR 2's store assume a table
-// exists after RunMigrations returns without coordinating with anyone else.
+// Test_MigrationsConcurrentRunnersOnAColdDatabase simulates two servers cold-starting
+// on a genuinely empty database. Both run the schema bootstrap before anything can
+// hold a lock; unserialised they collide in PostgreSQL's type catalog (a duplicate
+// key on pg_type_typname_nsp_index that IF NOT EXISTS cannot prevent). Under one
+// advisory lock in one transaction, one runner applies everything and the other
+// waits. This lets PR 2's store assume tables exist after RunMigrations returns.
 func Test_MigrationsConcurrentRunnersOnAColdDatabase(t *testing.T) {
 	schema := freshSchema(t)
 
@@ -266,14 +245,4 @@ func Test_MigrationsConcurrentRunnersOnAColdDatabase(t *testing.T) {
 	if got := migrationRowCount(t, first); got != want {
 		t.Errorf("schema_migrations rows after two racing runners = %d, want one per file (%d)", got, want)
 	}
-}
-
-// keysOf lists a map's keys, for the error message when column counts disagree.
-func keysOf(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-
-	return keys
 }

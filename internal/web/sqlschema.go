@@ -19,38 +19,30 @@ import (
 var migrationFS embed.FS
 
 // migrationAdvisoryKey serialises migrations against every other process on this
-// database. It is taken transaction-scoped (pg_advisory_xact_lock) because the
-// whole run lives in one transaction: the lock, and any crash mid-run, end with it.
-// The number is arbitrary and never changes; only brand-new databases ever take it
-// from another holder.
+// database, transaction-scoped because the whole run lives in one transaction.
+// The number is arbitrary and never changes.
 const migrationAdvisoryKey = int64(729_301)
 
 // migrationBootstrapSQL creates the bookkeeping table RunMigrations needs before it
-// can ask which versions were applied — a chicken-and-egg the versioned files cannot
-// solve for themselves, since the first file to check this table would be the one
-// creating it. It runs inside the locked transaction below; run outside it, two
-// cold-starting servers race PostgreSQL's type catalog and collide on
-// pg_type_typname_nsp_index — a duplicate key no IF NOT EXISTS can prevent.
+// can ask which versions were applied — a chicken-and-egg solved by running it
+// inside the locked transaction below. Outside that lock, two cold-starting servers
+// race PostgreSQL's type catalog (duplicate key on pg_type_typname_nsp_index),
+// something IF NOT EXISTS cannot prevent.
 const migrationBootstrapSQL = `CREATE TABLE IF NOT EXISTS schema_migrations (
 	version    bigint PRIMARY KEY,
 	applied_at timestamptz NOT NULL DEFAULT now()
 )`
 
 // RunMigrations applies every embedded migration that is not yet recorded and
-// returns nil once the database is up to date. The whole run — lock, bootstrap, and
-// each file together with its version row — happens inside one transaction, so:
-//
-//   - concurrent cold starts serialise on the advisory lock instead of colliding;
-//   - a failure anywhere rolls the entire run back, leaving no half-applied step;
-//   - a dead connection ends both the transaction and the lock, with nothing to
-//     unlock by hand.
-//
-// PostgreSQL's DDL is transactional, which is what lets the schema changes share
-// the transaction with their version rows. pgx.BeginTxFunc commits when the function
-// returns nil and rolls back otherwise, so there is no commit or rollback code here
-// to get wrong. The caller provides one dedicated connection — typically at startup
-// before any request is served; the lock wants a session, not a pool that might hand
-// requests elsewhere mid-run. A cancelled context stops the run before it begins.
+// returns nil once the database is up to date. The whole run — lock, bootstrap, each
+// file with its version row — happens inside one transaction: concurrent cold starts
+// serialise on the advisory lock, a failure anywhere rolls everything back leaving no
+// half-applied step, and a dead connection ends both the transaction and the lock.
+// PostgreSQL's DDL is transactional, which lets schema changes share the transaction
+// with their version rows; pgx.BeginTxFunc commits when the callback returns nil and
+// rolls back otherwise, so there is no commit or rollback code to get wrong. The
+// caller provides one dedicated connection — typically at startup: the lock wants a
+// session, not a pool that might hand requests elsewhere mid-run.
 func RunMigrations(ctx context.Context, conn *pgx.Conn) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -75,9 +67,11 @@ func RunMigrations(ctx context.Context, conn *pgx.Conn) error {
 				continue
 			}
 
-			version, err := migrationVersion(file.Name())
+			// File names carry their version as a zero-padded prefix ("0001_init.sql");
+			// one without it is rejected rather than sorted somewhere surprising.
+			version, err := strconv.ParseInt(strings.SplitN(file.Name(), "_", 2)[0], 10, 64)
 			if err != nil {
-				return err
+				return fmt.Errorf("migration file %q has no numeric version prefix", file.Name())
 			}
 
 			var applied bool
@@ -105,17 +99,4 @@ func RunMigrations(ctx context.Context, conn *pgx.Conn) error {
 
 		return nil
 	})
-}
-
-// migrationVersion parses the leading number of a name like "0001_init.sql" into its
-// version; a name without one is rejected rather than sorted somewhere surprising.
-func migrationVersion(name string) (int64, error) {
-	digits := strings.SplitN(name, "_", 2)[0]
-
-	version, err := strconv.ParseInt(digits, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("migration file %q has no numeric version prefix", name)
-	}
-
-	return version, nil
 }
