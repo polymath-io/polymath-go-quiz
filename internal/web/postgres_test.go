@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"io/fs"
 	"os"
 	"strings"
@@ -11,22 +13,20 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The environment variables that drive the PostgreSQL-backed tests. They live
-// in a _test.go file on purpose: the production binary must never see, let alone
-// depend on, a test-only variable name.
+// The environment variables that drive the PostgreSQL-backed tests. They live in
+// a _test.go file on purpose: the production binary must never see them.
 const (
 	// envTestDatabaseURL points at the database to run against. Unset means the
 	// PostgreSQL tests skip — except when the second variable says CI is watching.
 	envTestDatabaseURL = "QUIZ_TEST_DATABASE_URL"
 	// envRequirePostgres turns a missing URL into a failure instead of a skip.
 	// Only the CI job that provisions a database sets it, so a misspelled or
-	// empty variable in CI fails loudly in setup rather than silently skipping.
+	// empty variable in CI fails loudly rather than silently skipping.
 	envRequirePostgres = "QUIZ_REQUIRE_POSTGRES"
 )
 
-// postgresConn connects to the test database and closes it with the test. The
-// URL is never logged or embedded in an error message: connection strings carry
-// passwords, and pgx's own errors may quote them back.
+// postgresConn connects to the test database and closes it with the test. The URL
+// is never logged: connection strings carry passwords.
 func postgresConn(t *testing.T) *pgx.Conn {
 	t.Helper()
 
@@ -47,22 +47,45 @@ func postgresConn(t *testing.T) *pgx.Conn {
 	return conn
 }
 
-// openPostgres returns a migrated connection whose store tables are empty. The
-// test database survives between runs, so every caller starts from a known empty
-// state by truncating instead of relying on (or cleaning up after) what the last
-// run left behind. Nothing here may call t.Parallel: all these tests share one
-// database and truncate it at start.
-func openPostgres(t *testing.T) *pgx.Conn {
+// freshSchema creates a randomly named schema for this test and drops it at the
+// end. Pointing QUIZ_TEST_DATABASE_URL at a database that already holds real
+// quizzes must never read from or write into them, so each test's connections pin
+// search_path to their own schema alone — which also gives every test, including
+// the concurrent one below, a genuinely empty start instead of a shared truncate.
+func freshSchema(t *testing.T) string {
+	t.Helper()
+
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatalf("generate schema name: %v", err)
+	}
+	name := "quiz_test_" + hex.EncodeToString(raw[:])
+	// The name is generated from hex bytes, so quoting is belt-and-braces.
+	schema := pgx.Identifier{name}.Sanitize()
+
+	conn := postgresConn(t)
+	if _, err := conn.Exec(context.Background(), "CREATE SCHEMA "+schema); err != nil {
+		t.Fatalf("create schema %s: %v", name, err)
+	}
+	t.Cleanup(func() {
+		if _, err := conn.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Errorf("drop test schema %s: %v", name, err)
+		}
+	})
+
+	return name
+}
+
+// schemaConn connects and pins search_path to schema alone — never falling back to
+// public, so a missing table errors here instead of silently resolving to someone
+// else's real data.
+func schemaConn(t *testing.T, schema string) *pgx.Conn {
 	t.Helper()
 
 	conn := postgresConn(t)
-	ctx := context.Background()
-
-	if err := RunMigrations(ctx, conn); err != nil {
-		t.Fatalf("apply migrations: %v", err)
-	}
-	if _, err := conn.Exec(ctx, "TRUNCATE question_sets, quizzes"); err != nil {
-		t.Fatalf("reset the store tables: %v", err)
+	sanitized := pgx.Identifier{schema}.Sanitize()
+	if _, err := conn.Exec(context.Background(), "SET search_path TO "+sanitized); err != nil {
+		t.Fatalf("set search_path to %s: %v", schema, err)
 	}
 
 	return conn
@@ -99,22 +122,18 @@ func migrationRowCount(t *testing.T, conn *pgx.Conn) int {
 	return rows
 }
 
-// Test_MigrationsApplyUnrecordedFilesAndAreIdempotent drops every version row so
-// the next run re-applies the real files onto existing tables (their IF NOT
-// EXISTS makes that safe), then runs again to prove a fully applied database is
-// left untouched: same count, no error, no duplicate work.
+// Test_MigrationsApplyUnrecordedFilesAndAreIdempotent runs against a fresh, empty
+// schema — the state a brand-new database is in — and then runs again to prove a
+// fully applied database is left untouched: same count, no error.
 func Test_MigrationsApplyUnrecordedFilesAndAreIdempotent(t *testing.T) {
-	conn := openPostgres(t)
+	schema := freshSchema(t)
+	conn := schemaConn(t, schema)
 	ctx := context.Background()
-
-	if _, err := conn.Exec(ctx, "DELETE FROM schema_migrations"); err != nil {
-		t.Fatalf("drop recorded versions: %v", err)
-	}
 
 	want := migrationFileCount(t)
 
 	if err := RunMigrations(ctx, conn); err != nil {
-		t.Fatalf("re-apply migrations: %v", err)
+		t.Fatalf("apply migrations: %v", err)
 	}
 	if got := migrationRowCount(t, conn); got != want {
 		t.Errorf("schema_migrations rows after applying = %d, want one per file (%d)", got, want)
@@ -129,18 +148,23 @@ func Test_MigrationsApplyUnrecordedFilesAndAreIdempotent(t *testing.T) {
 	}
 }
 
-// Test_MigrationsCreateTheStoreSchema pins the shape of both tables: every column
-// a store implementation may rely on exists with its declared type, so an
-// accidental schema edit fails here instead of in production. The foreign key from
-// quizzes to question_sets is part of the contract too — a quiz may not exist for
-// a set nobody stored.
+// Test_MigrationsCreateTheStoreSchema pins the shape of both tables inside this
+// test's schema: every column a store implementation may rely on exists with its
+// declared type, so an accidental schema edit fails here instead of in production.
+// The foreign key from quizzes to question_sets is part of the contract too — a
+// quiz may not exist for a set nobody stored.
 func Test_MigrationsCreateTheStoreSchema(t *testing.T) {
-	conn := openPostgres(t)
+	schema := freshSchema(t)
+	conn := schemaConn(t, schema)
+
+	if err := RunMigrations(context.Background(), conn); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
 
 	rows, err := conn.Query(context.Background(), `
 		SELECT table_name, column_name, data_type
 		FROM information_schema.columns
-		WHERE table_schema = 'public' AND table_name IN ('quizzes', 'question_sets')`)
+		WHERE table_schema = $1`, schema)
 	if err != nil {
 		t.Fatalf("read the schema: %v", err)
 	}
@@ -185,8 +209,6 @@ func Test_MigrationsCreateTheStoreSchema(t *testing.T) {
 		}
 	}
 
-	// Types the store writes without conversion; a silent change here would
-	// corrupt every read that relies on them.
 	typeChecks := [][3]string{
 		{"quizzes", "expires_at", "timestamp with time zone"},
 		{"quizzes", "version", "bigint"},
@@ -198,6 +220,8 @@ func Test_MigrationsCreateTheStoreSchema(t *testing.T) {
 		}
 	}
 
+	// 'quizzes'::regclass resolves through the same search_path this connection
+	// uses, so it finds the table in this test's schema, not anyone else's.
 	var foreignKeys int
 	err = conn.QueryRow(context.Background(), `
 		SELECT COUNT(*) FROM pg_constraint
@@ -210,28 +234,24 @@ func Test_MigrationsCreateTheStoreSchema(t *testing.T) {
 	}
 }
 
-// Test_MigrationsConcurrentRunnersRecordEveryVersionOnce simulates two servers
-// cold-starting on the same empty database: with every version row deleted and
-// both connections racing for the advisory lock, exactly one of them applies the
-// files and the other waits — afterwards every file has exactly one record and no
-// runner saw an error. This is the property that lets PR 2's store assume a table
+// Test_MigrationsConcurrentRunnersOnAColdDatabase simulates two servers
+// cold-starting on a genuinely empty database — no tables at all, which is what a
+// brand-new database looks like. Both run the schema bootstrap before anything can
+// hold a lock; unserialised they collide inside PostgreSQL's own catalog (a
+// duplicate key on pg_type_typname_nsp_index). With every step under one advisory
+// lock in one transaction, one runner applies everything and the other waits, then
+// finds it all recorded. This is the property that lets PR 2's store assume a table
 // exists after RunMigrations returns without coordinating with anyone else.
 func Test_MigrationsConcurrentRunnersOnAColdDatabase(t *testing.T) {
-	conn := openPostgres(t)
+	schema := freshSchema(t)
 
-	if _, err := conn.Exec(context.Background(), "DELETE FROM schema_migrations"); err != nil {
-		t.Fatalf("drop recorded versions: %v", err)
-	}
-
-	first := postgresConn(t)
-	second := postgresConn(t)
+	first := schemaConn(t, schema)
+	second := schemaConn(t, schema)
 
 	var wg sync.WaitGroup
 	runners := [...]*pgx.Conn{first, second}
 	results := make([]error, len(runners))
 	for i, runner := range runners {
-		// Go 1.22+ gives each iteration its own i and runner; the goroutines
-		// never share a result slot or a connection.
 		wg.Go(func() { results[i] = RunMigrations(context.Background(), runner) })
 	}
 	wg.Wait()
@@ -243,7 +263,7 @@ func Test_MigrationsConcurrentRunnersOnAColdDatabase(t *testing.T) {
 	}
 
 	want := migrationFileCount(t)
-	if got := migrationRowCount(t, conn); got != want {
+	if got := migrationRowCount(t, first); got != want {
 		t.Errorf("schema_migrations rows after two racing runners = %d, want one per file (%d)", got, want)
 	}
 }
