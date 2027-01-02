@@ -15,26 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read # actions/checkout
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false # nothing here pushes
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-
-      - name: Check formatting
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-      - run: go vet ./...
-      - run: go test -race ./...
-
-  postgres-tests:
-    # Runs the store suite that needs a real database. Those tests skip when
-    # QUIZ_TEST_DATABASE_URL is unset — which is what happens for local development
-    # without Docker — so this job also sets QUIZ_REQUIRE_POSTGRES=1: with it, a
-    # missing or empty URL fails the tests instead of silently skipping them.
-    runs-on: ubuntu-latest
-    permissions: {}
     services:
       postgres:
         # Digest-pinned like every other image here: this is the multi-platform
@@ -59,26 +39,26 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Check the database URL variable (a misspelling must fail here, not hide inside skipped tests)
-        env:
-          QUIZ_TEST_DATABASE_URL: postgres://postgres:quiz@127.0.0.1:5432/postgres?sslmode=disable
-        run: |
-          [ -n "$QUIZ_TEST_DATABASE_URL" ] || { echo "QUIZ_TEST_DATABASE_URL is empty"; exit 1; }
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
 
-      # go test -list only proves the test names exist — it cannot see a
-      # misspelled variable, because skipped tests are still listed. Pair it with
-      # QUIZ_REQUIRE_POSTGRES=1 below, which turns "variable missing" into a
-      # failure; together they cover renames and misconfiguration.
-      - name: Check the migration tests exist (a rename must fail, not run zero tests)
+      # The one guard that survives consolidation: QUIZ_REQUIRE_POSTGRES=1 below
+      # already turns a missing or misspelled URL into a test failure, but nothing
+      # catches the database tests being deleted or renamed away — this makes zero
+      # matching tests a job failure instead of a silent pass.
+      - name: Check the PostgreSQL tests exist (a rename must fail, not run zero tests)
         run: |
           count=$(go test -list 'Test_Migrations' ./internal/web | grep -c '^Test_' || true)
           [ "$count" -gt 0 ] || { echo "no Test_Migrations* tests found in ./internal/web"; exit 1; }
 
-      - name: Run the whole web package against PostgreSQL
+      # With the database present and QUIZ_REQUIRE_POSTGRES set, "the job ran" and
+      # "the PostgreSQL tests ran" are one and the same event.
+      - name: Run the tests (against the service database)
         env:
           QUIZ_TEST_DATABASE_URL: postgres://postgres:quiz@127.0.0.1:5432/postgres?sslmode=disable
           QUIZ_REQUIRE_POSTGRES: "1"
-        run: go test -race -count=1 ./internal/web/...
+        run: go test -race ./...
 
   lint:
     # Static analysis with the linter set configured in .golangci.yml: the
