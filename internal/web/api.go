@@ -19,7 +19,7 @@ const apiBaseURL = "/api"
 // APIServer implements the generated strict-server interface on top of the
 // session store.
 type APIServer struct {
-	store     *QuizStore
+	store     *MemoryStore
 	questions []quiz.Question
 }
 
@@ -54,7 +54,7 @@ func WithTrustedProxies(trustedProxyEntries []string) APIOption {
 // NewAPIHandler returns the JSON API, with routes under /api. Each request is
 // checked against the OpenAPI spec before it reaches a handler. The error is
 // only non-nil if the embedded spec cannot be loaded.
-func NewAPIHandler(store *QuizStore, questions []quiz.Question, opts ...APIOption) (http.Handler, error) {
+func NewAPIHandler(store *MemoryStore, questions []quiz.Question, opts ...APIOption) (http.Handler, error) {
 	handlerOptions := apiHandlerOptions{}
 	for _, opt := range opts {
 		opt(&handlerOptions)

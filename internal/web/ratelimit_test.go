@@ -433,7 +433,7 @@ func Test_NewCreateRateLimiter_ConvertsMappedCIDREntries(t *testing.T) {
 }
 
 func Test_CreateRateLimiter_MiddlewareOnlyGatesCreations(t *testing.T) {
-	store := &QuizStore{}
+	store := &MemoryStore{}
 	questions := []quiz.Question{
 		quiz.NewQuestion("first color?", "red", []string{"blue", "white", "red"}),
 	}
@@ -678,7 +678,7 @@ func Test_CreateRateLimiter_ClientAddressWalksHeaderFromRight(t *testing.T) {
 func Test_CreateRateLimiter_EachVisitorBehindTrustedLoadBalancerCanCreate(t *testing.T) {
 	const lb = "198.51.100.10"
 
-	store := &QuizStore{}
+	store := &MemoryStore{}
 	questions := []quiz.Question{
 		quiz.NewQuestion("first color?", "red", []string{"blue", "white", "red"}),
 	}

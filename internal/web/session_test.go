@@ -15,7 +15,7 @@ import (
 )
 
 func Test_QuizStoreCreateAndGet(t *testing.T) {
-	var store QuizStore
+	var store MemoryStore
 	session, err := store.NewSession([]quiz.Question{{
 		Prompt:        "Pick a letter",
 		CorrectAnswer: "a",
@@ -79,7 +79,7 @@ func Test_QuizStoreRejectsInvalidQuestions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var store QuizStore
+			var store MemoryStore
 			session, err := store.NewSession(tt.questions, "")
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("NewSession() error = %v, want %v", err, tt.wantErr)
@@ -116,7 +116,7 @@ func Test_QuizStoreGetExpiresSessions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			session := &Session{ID: "test-session", ExpiresAt: tt.expiresAt}
-			store := QuizStore{sessions: map[string]*Session{session.ID: session}}
+			store := MemoryStore{sessions: map[string]*Session{session.ID: session}}
 
 			got, ok := store.Get(session.ID)
 			if ok != tt.wantFound {
@@ -172,7 +172,7 @@ func Test_QuizStoreCleanupExpired(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := QuizStore{sessions: make(map[string]*Session, len(tt.sessions))}
+			store := MemoryStore{sessions: make(map[string]*Session, len(tt.sessions))}
 			sessions := make(map[string]*Session, len(tt.sessions))
 			for _, tc := range tt.sessions {
 				session := &Session{ID: tc.id, ExpiresAt: tc.expiresAt}
@@ -224,7 +224,7 @@ func Test_QuizStoreCreatesIndependentSessions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var store QuizStore
+			var store MemoryStore
 			first, err := store.NewSession(questions, "")
 			if err != nil {
 				t.Fatalf("NewSession() for first session error = %v", err)
@@ -310,7 +310,7 @@ func Test_QuizStoreCapsSessions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &QuizStore{MaxSessions: tt.max, sessions: map[string]*Session{}}
+			store := &MemoryStore{MaxSessions: tt.max, sessions: map[string]*Session{}}
 			for i, expiresAt := range tt.existing {
 				id := fmt.Sprintf("existing-%d", i)
 				store.sessions[id] = &Session{ID: id, ExpiresAt: expiresAt}
@@ -339,7 +339,7 @@ func Test_QuizStoreCapsSessions(t *testing.T) {
 func Test_QuizStoreResetsExpiryOnUse(t *testing.T) {
 	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red"}}}
 
-	store := &QuizStore{TTL: 100 * time.Millisecond, sessions: map[string]*Session{}}
+	store := &MemoryStore{TTL: 100 * time.Millisecond, sessions: map[string]*Session{}}
 	session, err := store.NewSession(questions, "")
 	if err != nil {
 		t.Fatalf("NewSession() error = %v", err)
@@ -369,7 +369,7 @@ func Test_QuizStoreResetsExpiryOnUse(t *testing.T) {
 func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
 	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red"}}}
 
-	store := &QuizStore{MaxPerAddress: 2, sessions: map[string]*Session{}}
+	store := &MemoryStore{MaxPerAddress: 2, sessions: map[string]*Session{}}
 
 	first, err := store.NewSession(questions, "192.0.2.1")
 	if err != nil {
@@ -417,7 +417,7 @@ func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
 
 	// An unattributed creation (empty address) is never counted against or
 	// blocked by any address allowance.
-	store = &QuizStore{MaxPerAddress: 1, sessions: map[string]*Session{}}
+	store = &MemoryStore{MaxPerAddress: 1, sessions: map[string]*Session{}}
 	for i := range 5 {
 		if _, err := store.NewSession(questions, ""); err != nil {
 			t.Fatalf("unattributed session %d: %v", i, err)
@@ -425,7 +425,7 @@ func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
 	}
 
 	// A negative cap disables the per-address limit entirely.
-	store = &QuizStore{MaxPerAddress: -1}
+	store = &MemoryStore{MaxPerAddress: -1}
 	for i := range 50 {
 		if _, err := store.NewSession(questions, "192.0.2.1"); err != nil {
 			t.Fatalf("unlimited per-address session %d: %v", i, err)
@@ -435,7 +435,7 @@ func Test_QuizStoreCapsOpenQuizzesPerAddress(t *testing.T) {
 
 // storedQuizzesFor counts how many quizzes an address currently holds in the
 // store, finished or not. It is the view every per-address decision keys on.
-func storedQuizzesFor(store *QuizStore, address string) int {
+func storedQuizzesFor(store *MemoryStore, address string) int {
 	count := 0
 	for _, session := range store.sessions {
 		if session.address == address {
@@ -458,7 +458,7 @@ func Test_QuizStoreCountsEveryStoredQuizTowardAddressAllowance(t *testing.T) {
 	const allowance = 20
 	const rounds = 50
 
-	store := &QuizStore{MaxPerAddress: allowance}
+	store := &MemoryStore{MaxPerAddress: allowance}
 	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red", "blue"}}}
 	const addr = "192.0.2.1"
 	const otherAddr = "198.51.100.42"
@@ -526,7 +526,7 @@ func Test_QuizStoreCountsEveryStoredQuizTowardAddressAllowance(t *testing.T) {
 func Test_QuizStoreFinishedVisitorAlwaysCanStartNewQuizzes(t *testing.T) {
 	const allowance = 3
 
-	store := &QuizStore{MaxPerAddress: allowance}
+	store := &MemoryStore{MaxPerAddress: allowance}
 	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red", "blue"}}}
 	const addr = "192.0.2.1"
 
@@ -553,7 +553,7 @@ func Test_QuizStoreFinishedVisitorAlwaysCanStartNewQuizzes(t *testing.T) {
 func Test_QuizStoreEvictsOldestFinishedToMakeRoom(t *testing.T) {
 	const allowance = 2
 
-	store := &QuizStore{MaxPerAddress: allowance}
+	store := &MemoryStore{MaxPerAddress: allowance}
 	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red", "blue"}}}
 	const addr = "192.0.2.1"
 
@@ -600,7 +600,7 @@ func Test_QuizStoreEvictsOldestFinishedToMakeRoom(t *testing.T) {
 // that was finished and then restarted is unfinished again: it must survive,
 // and with nothing else droppable the new quiz is refused instead.
 func Test_QuizStoreNeverEvictsUnfinishedQuizzesToMakeRoom(t *testing.T) {
-	store := &QuizStore{MaxPerAddress: 1}
+	store := &MemoryStore{MaxPerAddress: 1}
 	questions := []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red", "blue"}}}
 	const addr = "192.0.2.1"
 
@@ -643,7 +643,7 @@ func Test_QuizStoreConcurrentQuizzesShareOneQuestionCopy(t *testing.T) {
 	expected := quiz.Clone(shared)
 
 	const workers = 64
-	var store QuizStore
+	var store MemoryStore
 
 	errCh := make(chan error, workers)
 	var wg sync.WaitGroup
@@ -686,7 +686,7 @@ func Test_QuizStoreConcurrentQuizzesShareOneQuestionCopy(t *testing.T) {
 
 // assertIndexMatchesStore checks that the index lists exactly the stored, attributed
 // sessions' IDs under every group they belong to — no extras, no empty entries.
-func assertIndexMatchesStore(t *testing.T, store *QuizStore) {
+func assertIndexMatchesStore(t *testing.T, store *MemoryStore) {
 	t.Helper()
 
 	store.mu.RLock()
@@ -724,7 +724,7 @@ func assertIndexMatchesStore(t *testing.T, store *QuizStore) {
 func Test_QuizStoreGroupIndexMatchesStore(t *testing.T) {
 	questions := []quiz.Question{{Prompt: "Pick a letter", CorrectAnswer: "a", Options: []string{"a", "b"}}}
 
-	store := &QuizStore{}
+	store := &MemoryStore{}
 	const alice = "198.51.100.1:5000"
 	// Bob's address uses clientAddressGroup's prefix form, covering his /64 and /48 groups.
 	const bob = "2001:db8:0:1::/64"
@@ -765,7 +765,7 @@ func Test_QuizStoreGroupIndexMatchesStore(t *testing.T) {
 	}
 
 	// Eviction: dropping the oldest finished quiz to make room unlists it too.
-	evicting := &QuizStore{MaxPerAddress: 1}
+	evicting := &MemoryStore{MaxPerAddress: 1}
 	first, err := evicting.NewSession(questions, alice)
 	if err != nil {
 		t.Fatalf("eviction setup create: %v", err)
@@ -781,7 +781,7 @@ func Test_QuizStoreGroupIndexMatchesStore(t *testing.T) {
 // enough for thousands of /64s — holds no more than its own allowance, and that
 // filling it never disturbs a live quiz in another subnet.
 func Test_QuizStoreLimitsQuizzesPerIPv6Subnet(t *testing.T) {
-	store := &QuizStore{MaxPerIPv6_48: 2}
+	store := &MemoryStore{MaxPerIPv6_48: 2}
 
 	alice, err := store.NewSession(apiTestQuestions, "2001:db8:0:1::/64")
 	if err != nil {
@@ -817,7 +817,7 @@ func Test_QuizStoreLimitsQuizzesPerIPv6Subnet(t *testing.T) {
 // and never with a neighbour's.
 func Test_QuizStoreFinishedVisitorCanJoinAFullSubnet(t *testing.T) {
 	for _, perAddress := range []int{1, 10} {
-		store := &QuizStore{MaxPerAddress: perAddress, MaxPerIPv6_48: 2}
+		store := &MemoryStore{MaxPerAddress: perAddress, MaxPerIPv6_48: 2}
 		sessions := map[string]*Session{}
 		for _, address := range []string{"2001:db8:0:8::/64", "2001:db8:0:9::/64"} {
 			session, err := store.NewSession(apiTestQuestions, address)

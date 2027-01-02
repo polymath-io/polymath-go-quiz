@@ -41,7 +41,7 @@ func Test_ServeKeepsServingDuringShutdownDelay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	store := &QuizStore{MaxSessions: 1}
+	store := &MemoryStore{MaxSessions: 1}
 	base, err := NewHandler(store, apiTestQuestions)
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)

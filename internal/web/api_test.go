@@ -47,7 +47,7 @@ func Test_APINewQuizState(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+			handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 			id := ""
 			if strings.Contains(tt.target, "{id}") {
 				id = createAPIQuiz(t, handler)
@@ -140,7 +140,7 @@ func Test_APISubmitAnswer(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+			handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 			id := createAPIQuiz(t, handler)
 			bystander := createAPIQuiz(t, handler)
 			submitAPIAnswers(t, handler, id, tt.before)
@@ -167,7 +167,7 @@ func Test_APISubmitAnswer(t *testing.T) {
 // the question number — or with the zero that names no question — is refused
 // with 400 and leaves the quiz untouched.
 func Test_APISubmitRejectsMissingQuestionNumber(t *testing.T) {
-	handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+	handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 	id := createAPIQuiz(t, handler)
 
 	for _, body := range []string{
@@ -187,7 +187,7 @@ func Test_APISubmitRejectsMissingQuestionNumber(t *testing.T) {
 // live view would serve it — changes no quiz the server hands out.
 func Test_APIHandlerKeepsItsOwnCopyOfQuestions(t *testing.T) {
 	questions := quiz.Clone(apiTestQuestions)
-	handler := newTestAPIHandler(t, &QuizStore{}, questions)
+	handler := newTestAPIHandler(t, &MemoryStore{}, questions)
 
 	questions[0].Prompt = "hacked prompt"
 	questions[0].CorrectAnswer = "green"
@@ -215,7 +215,7 @@ func Test_APIRestartQuiz(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+			handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 			id := createAPIQuiz(t, handler)
 			submitAPIAnswers(t, handler, id, tt.before)
 
@@ -231,7 +231,7 @@ func Test_APIRestartQuiz(t *testing.T) {
 }
 
 func Test_APIRejectsUnknownQuiz(t *testing.T) {
-	handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+	handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 	const unknown = "/api/quizzes/00000000-0000-4000-8000-000000000000"
 
 	tests := []struct {
@@ -298,7 +298,7 @@ func Test_APIErrorsHideInternalDetails(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			logged := captureLog(t)
 
-			store := &QuizStore{}
+			store := &MemoryStore{}
 			handler := newTestAPIHandler(t, store, tt.questions)
 
 			id := ""
@@ -385,7 +385,7 @@ func submitAPIAnswers(t *testing.T, handler http.Handler, id string, answers []s
 // the one that was already answered, so a repeated send — because its first
 // reply never reached the browser — cannot skip a question.
 func Test_APISubmitSameAnswerTwice(t *testing.T) {
-	handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+	handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 	id := createAPIQuiz(t, handler)
 
 	first := apiRequest(handler, http.MethodPost, "/api/quizzes/"+id+"/answers", `{"answer":"red","questionNumber":1}`)
@@ -408,7 +408,7 @@ func Test_APISubmitSameAnswerTwice(t *testing.T) {
 func Test_APIConcurrentDuplicateAnswers(t *testing.T) {
 	const workers = 16
 
-	handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+	handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 	id := createAPIQuiz(t, handler)
 
 	statuses := make([]int, workers)
@@ -512,7 +512,7 @@ func assertAPIError(t *testing.T, response *httptest.ResponseRecorder, wantStatu
 	return body.Message
 }
 
-func newTestAPIHandler(t *testing.T, store *QuizStore, questions []quiz.Question, opts ...APIOption) http.Handler {
+func newTestAPIHandler(t *testing.T, store *MemoryStore, questions []quiz.Question, opts ...APIOption) http.Handler {
 	t.Helper()
 	handler, err := NewAPIHandler(store, questions, opts...)
 	if err != nil {
@@ -522,7 +522,7 @@ func newTestAPIHandler(t *testing.T, store *QuizStore, questions []quiz.Question
 }
 
 func Test_APICreateQuizWhenStoreIsFull(t *testing.T) {
-	handler := newTestAPIHandler(t, &QuizStore{MaxSessions: 1}, apiTestQuestions)
+	handler := newTestAPIHandler(t, &MemoryStore{MaxSessions: 1}, apiTestQuestions)
 	first := createAPIQuiz(t, handler)
 
 	response := apiRequest(handler, http.MethodPost, "/api/quizzes", "")
@@ -567,7 +567,7 @@ func Test_ToQuizStateRejectsOutOfRangeQuestion(t *testing.T) {
 func Test_APICreateQuizCapsOpenQuizzesPerAddress(t *testing.T) {
 	const perAddress = 3
 
-	store := &QuizStore{MaxSessions: 50, MaxPerAddress: perAddress}
+	store := &MemoryStore{MaxSessions: 50, MaxPerAddress: perAddress}
 	handler := newTestAPIHandler(t, store, apiTestQuestions)
 
 	for range perAddress {
@@ -595,7 +595,7 @@ func Test_APICreateQuizCapsOpenQuizzesPerAddress(t *testing.T) {
 // (unfinished) quiz is never dropped, so when nothing is droppable the create
 // is refused with 429 instead.
 func Test_APIFinishedQuizzesHoldSlotsAndOldestFinishedIsDropped(t *testing.T) {
-	store := &QuizStore{MaxPerAddress: 2}
+	store := &MemoryStore{MaxPerAddress: 2}
 	handler := newTestAPIHandler(t, store, apiTestQuestions)
 	const addr = "198.51.100.7:54321"
 
@@ -652,7 +652,7 @@ func Test_APIFinishedQuizzesHoldSlotsAndOldestFinishedIsDropped(t *testing.T) {
 
 	// The store's total cap still holds even though finished quizzes are around:
 	// a finished session occupies a store slot until it is dropped or expires.
-	totalStore := &QuizStore{MaxPerAddress: -1, MaxSessions: 2}
+	totalStore := &MemoryStore{MaxPerAddress: -1, MaxSessions: 2}
 	totalHandler := newTestAPIHandler(t, totalStore, apiTestQuestions)
 	a := createAPIQuiz(t, totalHandler)
 	b := createAPIQuiz(t, totalHandler)
@@ -669,7 +669,7 @@ func Test_APIFinishedQuizzesHoldSlotsAndOldestFinishedIsDropped(t *testing.T) {
 // trusted proxy fill its allowance; plain IPv4 traffic never touches it.
 func Test_APIIPv6FortyEightCapAppliesBehindTrustedProxy(t *testing.T) {
 	logged := captureLog(t)
-	handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions,
+	handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions,
 		WithTrustedProxies([]string{"198.51.100.1"}))
 
 	createBehind := func(xff string) int {

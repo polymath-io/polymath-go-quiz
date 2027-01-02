@@ -18,7 +18,7 @@ var shutdownTimeout = 10 * time.Second
 
 // NewHandler returns the full application: the JSON API under /api and the
 // HTML pages everywhere else. API options configure the JSON half only.
-func NewHandler(store *QuizStore, questions []quiz.Question, opts ...APIOption) (http.Handler, error) {
+func NewHandler(store *MemoryStore, questions []quiz.Question, opts ...APIOption) (http.Handler, error) {
 	apiHandler, err := NewAPIHandler(store, questions, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("create API handler: %w", err)

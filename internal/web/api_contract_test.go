@@ -37,10 +37,10 @@ func Test_APIResponsesMatchSpec(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		store       *QuizStore
+		store       *MemoryStore
 		noQuestions bool // build the handler over no questions, which the store rejects
 		opts        []APIOption
-		prepare     func(t *testing.T, handler http.Handler, store *QuizStore, id string)
+		prepare     func(t *testing.T, handler http.Handler, store *MemoryStore, id string)
 		method      string
 		target      string // {id} is replaced by the quiz's ID
 		body        string
@@ -49,10 +49,10 @@ func Test_APIResponsesMatchSpec(t *testing.T) {
 	}{
 		{name: "create", method: http.MethodPost, target: "/api/quizzes", wantStatus: http.StatusCreated},
 		{name: "create when rate limited", opts: []APIOption{WithCreateRateLimit(mustRateLimiter(1))},
-			prepare: func(t *testing.T, h http.Handler, _ *QuizStore, _ string) { createAPIQuiz(t, h) },
+			prepare: func(t *testing.T, h http.Handler, _ *MemoryStore, _ string) { createAPIQuiz(t, h) },
 			method:  http.MethodPost, target: "/api/quizzes", wantStatus: http.StatusTooManyRequests},
-		{name: "create when the store is full", store: &QuizStore{MaxSessions: 1},
-			prepare: func(t *testing.T, h http.Handler, _ *QuizStore, _ string) { createAPIQuiz(t, h) },
+		{name: "create when the store is full", store: &MemoryStore{MaxSessions: 1},
+			prepare: func(t *testing.T, h http.Handler, _ *MemoryStore, _ string) { createAPIQuiz(t, h) },
 			method:  http.MethodPost, target: "/api/quizzes", wantStatus: http.StatusServiceUnavailable},
 
 		{name: "create over no questions", noQuestions: true,
@@ -80,7 +80,7 @@ func Test_APIResponsesMatchSpec(t *testing.T) {
 			target: "/api/quizzes/{id}/answers",
 			body:   `{"answer":"green","questionNumber":2}`, contentType: json, wantStatus: http.StatusConflict},
 		{name: "answer a finished quiz",
-			prepare: func(t *testing.T, h http.Handler, _ *QuizStore, id string) {
+			prepare: func(t *testing.T, h http.Handler, _ *MemoryStore, id string) {
 				submitAPIAnswers(t, h, id, []string{"red", "blue"})
 			},
 			method: http.MethodPost, target: "/api/quizzes/{id}/answers",
@@ -109,7 +109,7 @@ func Test_APIResponsesMatchSpec(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			store := tt.store
 			if store == nil {
-				store = &QuizStore{}
+				store = &MemoryStore{}
 			}
 
 			handler := newTestAPIHandler(t, store, apiTestQuestions, tt.opts...)
@@ -207,7 +207,7 @@ func responseKey(path, method, status string) string {
 
 // corruptQuiz moves the quiz past its last question, which the API reports as
 // an internal error.
-func corruptQuiz(t *testing.T, _ http.Handler, store *QuizStore, id string) {
+func corruptQuiz(t *testing.T, _ http.Handler, store *MemoryStore, id string) {
 	t.Helper()
 	session, ok := store.Get(id)
 	if !ok {
@@ -219,7 +219,7 @@ func corruptQuiz(t *testing.T, _ http.Handler, store *QuizStore, id string) {
 
 // emptyQuiz removes the quiz's questions, which the API reports as an internal
 // error even after a restart.
-func emptyQuiz(t *testing.T, _ http.Handler, store *QuizStore, id string) {
+func emptyQuiz(t *testing.T, _ http.Handler, store *MemoryStore, id string) {
 	t.Helper()
 	session, ok := store.Get(id)
 	if !ok {

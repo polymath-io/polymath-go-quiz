@@ -10,7 +10,7 @@ import (
 // Every iteration uses an address never seen before, so the allowance check walks
 // its full path; the session cap is set out of reach.
 func Benchmark_StoreNewSessionWith10000Stored(b *testing.B) {
-	store := &QuizStore{MaxSessions: 2_000_000}
+	store := &MemoryStore{MaxSessions: 2_000_000}
 
 	create := func(i int) {
 		if _, err := store.NewSession(apiTestQuestions, fmt.Sprintf("%d.%d.%d.%d:5000", i>>24&255, i>>16&255, i>>8&255, i&255)); err != nil {

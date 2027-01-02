@@ -21,7 +21,7 @@ const sessionTTL = 15 * time.Minute
 // cleanupInterval is how often RunCleanup removes expired sessions.
 const cleanupInterval = time.Minute
 
-// DefaultMaxSessions is how many sessions a QuizStore holds at once unless MaxSessions says otherwise.
+// DefaultMaxSessions is how many sessions a MemoryStore holds at once unless MaxSessions says otherwise.
 const DefaultMaxSessions = 10000
 
 // DefaultMaxQuizzesPerAddress is how many quizzes one client address may keep in
@@ -29,7 +29,7 @@ const DefaultMaxSessions = 10000
 // rate limit still cannot lock out every other visitor. When an address at this
 // count asks for another quiz, its expired quizzes are dropped first and then
 // its oldest finished one is removed to make room; the address is refused only
-// when every quiz it holds is still unfinished. Set it on QuizStore.MaxPerAddress;
+// when every quiz it holds is still unfinished. Set it on MemoryStore.MaxPerAddress;
 // raise it for deployments where many visitors share one address (a home router
 // behind NAT, for example).
 const DefaultMaxQuizzesPerAddress = 10
@@ -64,8 +64,8 @@ type Session struct {
 	createdAt time.Time
 }
 
-// QuizStore manages sessions by ID and protects the registry with a mutex.
-type QuizStore struct {
+// MemoryStore manages sessions by ID and protects the registry with a mutex.
+type MemoryStore struct {
 	// MaxSessions caps how many sessions the store holds. Zero or a negative
 	// value means DefaultMaxSessions. Set it before the store is first used
 	// and do not change it afterwards: it is read without locking.
@@ -117,7 +117,7 @@ func groupsFor(address string) []string {
 
 // addSessionLocked stores a session and lists it under every group its address
 // belongs to; an empty address is never listed. Must be called with s.mu held.
-func (s *QuizStore) addSessionLocked(session *Session) {
+func (s *MemoryStore) addSessionLocked(session *Session) {
 	if s.sessions == nil {
 		s.sessions = make(map[string]*Session)
 	}
@@ -135,7 +135,7 @@ func (s *QuizStore) addSessionLocked(session *Session) {
 // group, dropping groups left empty; an unknown ID changes nothing. Sessions
 // placed straight into the map — as tests do — were never listed. Must be called
 // with s.mu held.
-func (s *QuizStore) removeSessionLocked(id string) {
+func (s *MemoryStore) removeSessionLocked(id string) {
 	session, ok := s.sessions[id]
 	if !ok {
 		return
@@ -169,7 +169,7 @@ func (s *QuizStore) removeSessionLocked(id string) {
 // every stored quiz of the address is unfinished — ErrTooManyQuizzesPerIPv6_48
 // when the caller's /48 subnet is full, and ErrTooManySessions when the store is
 // full even after expired sessions are removed.
-func (s *QuizStore) NewSession(questions []quiz.Question, address string) (*Session, error) {
+func (s *MemoryStore) NewSession(questions []quiz.Question, address string) (*Session, error) {
 	if err := quiz.ValidateQuestions(questions); err != nil {
 		return nil, err
 	}
@@ -223,7 +223,7 @@ func (s *QuizStore) NewSession(questions []quiz.Question, address string) (*Sess
 	return session, nil
 }
 
-func (s *QuizStore) Get(id string) (*Session, bool) {
+func (s *MemoryStore) Get(id string) (*Session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -247,7 +247,7 @@ func (s *QuizStore) Get(id string) (*Session, bool) {
 }
 
 // Count returns how many quizzes the store currently holds.
-func (s *QuizStore) Count() int {
+func (s *MemoryStore) Count() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.sessions)
@@ -255,7 +255,7 @@ func (s *QuizStore) Count() int {
 
 // CleanupExpired removes sessions whose expiry time has passed and returns the
 // number of sessions removed.
-func (s *QuizStore) CleanupExpired(now time.Time) int {
+func (s *MemoryStore) CleanupExpired(now time.Time) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -264,7 +264,7 @@ func (s *QuizStore) CleanupExpired(now time.Time) int {
 
 // RunCleanup removes expired sessions every cleanupInterval until ctx is
 // cancelled.
-func (s *QuizStore) RunCleanup(ctx context.Context) {
+func (s *MemoryStore) RunCleanup(ctx context.Context) {
 	ticker := time.NewTicker(cleanupInterval)
 	defer ticker.Stop()
 
@@ -281,11 +281,11 @@ func (s *QuizStore) RunCleanup(ctx context.Context) {
 // EffectiveMaxSessions returns the session cap the store really enforces:
 // MaxSessions when positive, DefaultMaxSessions otherwise — what a scrape of
 // the quiz-limit gauge should show.
-func (s *QuizStore) EffectiveMaxSessions() int {
+func (s *MemoryStore) EffectiveMaxSessions() int {
 	return s.maxSessions()
 }
 
-func (s *QuizStore) maxSessions() int {
+func (s *MemoryStore) maxSessions() int {
 	if s.MaxSessions > 0 {
 		return s.MaxSessions
 	}
@@ -293,7 +293,7 @@ func (s *QuizStore) maxSessions() int {
 	return DefaultMaxSessions
 }
 
-func (s *QuizStore) ttl() time.Duration {
+func (s *MemoryStore) ttl() time.Duration {
 	if s.TTL > 0 {
 		return s.TTL
 	}
@@ -302,7 +302,7 @@ func (s *QuizStore) ttl() time.Duration {
 }
 
 // removeExpiredLocked must be called with s.mu held.
-func (s *QuizStore) removeExpiredLocked(now time.Time) int {
+func (s *MemoryStore) removeExpiredLocked(now time.Time) int {
 	removed := 0
 	for id, session := range s.sessions {
 		if !now.Before(session.ExpiresAt) {
@@ -319,7 +319,7 @@ func (s *QuizStore) removeExpiredLocked(now time.Time) int {
 // then the oldest finished one. An unfinished quiz — restarted included — is never
 // dropped this way, so an address whose every quiz is unfinished is refused. Must
 // be called with s.mu held.
-func (s *QuizStore) makeRoomForAddressLocked(address string, now time.Time) error {
+func (s *MemoryStore) makeRoomForAddressLocked(address string, now time.Time) error {
 	limit := limitOrDefault(s.MaxPerAddress, DefaultMaxQuizzesPerAddress)
 	if len(s.byGroup[address]) < limit {
 		return nil
@@ -346,7 +346,7 @@ func (s *QuizStore) makeRoomForAddressLocked(address string, now time.Time) erro
 // returns ErrTooManyQuizzesPerIPv6_48: that subnet's expired quizzes go first, then the
 // visitor's own oldest finished quiz — never a live quiz of any other address. Must be
 // called with s.mu held.
-func (s *QuizStore) makeRoomForIPv6_48Locked(address string, now time.Time) error {
+func (s *MemoryStore) makeRoomForIPv6_48Locked(address string, now time.Time) error {
 	subnet := ipv6_48Of(address)
 	limit := limitOrDefault(s.MaxPerIPv6_48, DefaultMaxQuizzesPerIPv6_48)
 	if len(s.byGroup[subnet]) < limit {
@@ -371,7 +371,7 @@ func (s *QuizStore) makeRoomForIPv6_48Locked(address string, now time.Time) erro
 
 // removeExpiredInGroupLocked removes the expired sessions listed under group.
 // Must be called with s.mu held.
-func (s *QuizStore) removeExpiredInGroupLocked(group string, now time.Time) {
+func (s *MemoryStore) removeExpiredInGroupLocked(group string, now time.Time) {
 	ids := slices.Clone(s.byGroup[group])
 
 	for _, id := range ids {
@@ -386,7 +386,7 @@ func (s *QuizStore) removeExpiredInGroupLocked(group string, now time.Time) {
 // its stored quizzes is finished. Sessions created within the same clock tick
 // are broken by ID so the choice stays deterministic. Must be called with s.mu
 // held.
-func (s *QuizStore) oldestFinishedForAddressLocked(address string) *Session {
+func (s *MemoryStore) oldestFinishedForAddressLocked(address string) *Session {
 	var oldest *Session
 
 	for _, id := range s.byGroup[address] {
