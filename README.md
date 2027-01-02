@@ -238,7 +238,7 @@ flowchart TD
     Headers --> RateLimit["Create-rate limiter per client address<br/>(X-Forwarded-For only from trusted proxies)"]
     RateLimit --> Validator["OpenAPI validation:<br/>paths, methods, body size and shape"]
     Validator --> Strict["Generated strict server (oapi-codegen):<br/>routing, typed binding, JSON error bodies"]
-    Strict --> Store["QuizStore: sessions keyed by quiz ID<br/>(store cap, per-address quiz cap with oldest-finished eviction, 15-minute TTL)"]
+    Strict --> Store["QuizStore interface (NewSession / Get / Save):<br/>MemoryStore implementation today — sessions keyed by quiz ID,<br/>store cap, per-address quiz cap with oldest-finished eviction, 15-minute TTL"]
     Store --> Quiz["Per-session quiz state,<br/>guarded by a mutex"]
     Mux -->|"/"| Pages["Pages handler:<br/>embedded app HTML and quiz.js"]
 ```
