@@ -76,7 +76,7 @@ func run(ctx context.Context, cfg config, limiter *web.CreateRateLimiter) error 
 
 	slog.Info("loaded quiz questions", "count", len(questions), "source", sourceName(cfg.questions))
 
-	var store web.QuizStore
+	var store web.MemoryStore
 	store.MaxSessions = cfg.maxSessions
 	if cfg.maxQuizzesPerAddress <= 0 {
 		// A negative value is the store's "unlimited" setting; flag semantics

@@ -110,7 +110,7 @@ func Test_APIValidatesRequests(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			logged := captureLog(t)
 
-			handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+			handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 			id := createAPIQuiz(t, handler)
 			target := strings.NewReplacer("{id}", id, "{ID}", strings.ToUpper(id)).Replace(tt.target)
 
@@ -157,7 +157,7 @@ func Test_APIRejectedAnswerLeavesQuizUnchanged(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+			handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 			id := createAPIQuiz(t, handler)
 
 			request := httptest.NewRequest(http.MethodPost, "/api/quizzes/"+id+"/answers", strings.NewReader(tt.body))
@@ -229,7 +229,7 @@ func Test_APIBodyLimitOnRealServer(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(newTestAPIHandler(t, &QuizStore{}, apiTestQuestions))
+			server := httptest.NewServer(newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions))
 			t.Cleanup(server.Close)
 
 			created, err := http.Post(server.URL+"/api/quizzes", "", nil)
@@ -345,7 +345,7 @@ func Test_APIValidationErrorLogRedactsClientAddressOnTimeout(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
-	store := &QuizStore{}
+	store := &MemoryStore{}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)

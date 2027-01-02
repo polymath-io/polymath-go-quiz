@@ -25,7 +25,7 @@ func Test_SmokeRun(t *testing.T) {
 		quiz.NewQuestion("second color?", "blue", []string{"blue", "white", "red"}),
 	}
 
-	var store web.QuizStore
+	var store web.MemoryStore
 
 	handler, err := web.NewHandler(&store, questions)
 	if err != nil {
@@ -166,7 +166,7 @@ func Test_RunLoadReusesConnections(t *testing.T) {
 		quiz.NewQuestion("second color?", "blue", []string{"blue", "white", "red"}),
 	}
 
-	var store web.QuizStore
+	var store web.MemoryStore
 	store.MaxPerAddress = -1 // unlimited open quizzes per address; this test measures connection reuse, not the app caps
 	handler, err := web.NewHandler(&store, questions)
 	if err != nil {

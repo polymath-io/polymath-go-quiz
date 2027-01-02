@@ -20,7 +20,7 @@ func Test_APIConcurrentRequestsOnOneQuiz(t *testing.T) {
 		requests = 50
 	)
 
-	handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+	handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 	id := createAPIQuiz(t, handler)
 
 	var wg sync.WaitGroup
@@ -216,7 +216,7 @@ func Test_APIConcurrentCreateSameAddressIsCapped(t *testing.T) {
 	const allowance = 3
 	const workers = 12
 
-	store := &QuizStore{MaxPerAddress: allowance}
+	store := &MemoryStore{MaxPerAddress: allowance}
 	handler := newTestAPIHandler(t, store, apiTestQuestions)
 	// The per-address key is the address alone for IPv4 clients (see
 	// clientAddressGroup), so both the request and the assertion use it without

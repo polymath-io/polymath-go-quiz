@@ -16,19 +16,19 @@ func Test_APIResponsesCarrySecurityHeaders(t *testing.T) {
 		sender func() *httptest.ResponseRecorder
 	}{
 		{"create", func() *httptest.ResponseRecorder {
-			handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+			handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 			return apiRequest(handler, http.MethodPost, "/api/quizzes", "")
 		}},
 		{"store full", func() *httptest.ResponseRecorder {
-			handler := newTestAPIHandler(t, &QuizStore{MaxSessions: 1}, apiTestQuestions)
+			handler := newTestAPIHandler(t, &MemoryStore{MaxSessions: 1}, apiTestQuestions)
 			createAPIQuiz(t, handler) // fill the single slot
 			return apiRequest(handler, http.MethodPost, "/api/quizzes", "")
 		}},
 		{"unknown quiz", func() *httptest.ResponseRecorder {
-			other := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+			other := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 			id := createAPIQuiz(t, other) // exists in another store only
 
-			handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+			handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 			return apiRequest(handler, http.MethodGet, "/api/quizzes/"+id, "")
 		}},
 	}

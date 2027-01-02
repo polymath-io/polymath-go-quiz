@@ -29,7 +29,7 @@ func FuzzAPIQuizPath(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, id string) {
-		handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+		handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 
 		for _, ep := range endpoints {
 			target := "/api/quizzes/" + url.PathEscape(id) + ep.suffix
@@ -56,7 +56,7 @@ func FuzzSubmitAnswerBody(f *testing.F) {
 	f.Add([]byte(`not json`))
 
 	f.Fuzz(func(t *testing.T, body []byte) {
-		handler := newTestAPIHandler(t, &QuizStore{}, apiTestQuestions)
+		handler := newTestAPIHandler(t, &MemoryStore{}, apiTestQuestions)
 		id := createAPIQuiz(t, handler)
 
 		request := httptest.NewRequest(http.MethodPost, "/api/quizzes/"+id+"/answers", strings.NewReader(string(body)))

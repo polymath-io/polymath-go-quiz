@@ -17,7 +17,7 @@ func Test_ServeShutsDownWhenContextIsCancelled(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 
-	handler := newTestHandler(t, &QuizStore{})
+	handler := newTestHandler(t, &MemoryStore{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -53,7 +53,7 @@ func Test_ServeShutsDownWhenContextIsCancelled(t *testing.T) {
 }
 
 func Test_HandlerServesAPIAndHTML(t *testing.T) {
-	handler := newTestHandler(t, &QuizStore{})
+	handler := newTestHandler(t, &MemoryStore{})
 
 	created := apiRequest(handler, http.MethodPost, "/api/quizzes", "")
 	if created.Code != http.StatusCreated {
@@ -80,7 +80,7 @@ func Test_HandlerServesAPIAndHTML(t *testing.T) {
 
 func Test_HandlerKeepsQuizIDOutOfLog(t *testing.T) {
 	logged := captureLog(t)
-	handler := newTestHandler(t, &QuizStore{})
+	handler := newTestHandler(t, &MemoryStore{})
 	id := createAPIQuiz(t, handler)
 
 	requests := []struct {
@@ -104,7 +104,7 @@ func Test_HandlerKeepsQuizIDOutOfLog(t *testing.T) {
 	}
 }
 
-func newTestHandler(t *testing.T, store *QuizStore) http.Handler {
+func newTestHandler(t *testing.T, store *MemoryStore) http.Handler {
 	t.Helper()
 	handler, err := NewHandler(store, apiTestQuestions)
 	if err != nil {

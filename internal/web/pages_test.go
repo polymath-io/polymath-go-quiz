@@ -8,7 +8,7 @@ import (
 )
 
 func Test_PagesAreServedWithSecurityHeaders(t *testing.T) {
-	handler := newTestHandler(t, &QuizStore{})
+	handler := newTestHandler(t, &MemoryStore{})
 	id := createAPIQuiz(t, handler)
 
 	tests := []struct {
@@ -51,7 +51,7 @@ func Test_PagesAreServedWithSecurityHeaders(t *testing.T) {
 }
 
 func Test_PagesRejectOtherRequests(t *testing.T) {
-	handler := newTestHandler(t, &QuizStore{})
+	handler := newTestHandler(t, &MemoryStore{})
 
 	tests := []struct {
 		name       string

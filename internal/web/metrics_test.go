@@ -18,7 +18,7 @@ import (
 // WithHealth, then the metrics middleware — exactly as main.go composes it.
 func newMetricsTestServer(t *testing.T, createRateLimit float64) (*httptest.Server, *prometheus.Registry) {
 
-	store := &QuizStore{}
+	store := &MemoryStore{}
 	questions, err := quiz.DefaultQuestions()
 	if err != nil {
 		t.Fatal(err)
