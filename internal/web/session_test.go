@@ -77,6 +77,25 @@ func Test_QuizStoreCreateAndGet(t *testing.T) {
 	}
 }
 
+// A canceled context must stop the store instead of doing the work anyway:
+// no quiz is created and Get reports the cancellation rather than a session.
+func Test_QuizStoreHonorsCanceledContext(t *testing.T) {
+	store := &MemoryStore{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := store.NewSession(ctx, []quiz.Question{{Prompt: "Pick", CorrectAnswer: "red", Options: []string{"red"}}}, ""); !errors.Is(err, context.Canceled) {
+		t.Errorf("NewSession with canceled context = %v, want context.Canceled", err)
+	}
+	if store.Count() != 0 {
+		t.Errorf("canceled NewSession stored %d quizzes, want 0", store.Count())
+	}
+
+	if _, err := store.Get(ctx, "missing"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Get with canceled context = %v, want context.Canceled", err)
+	}
+}
+
 func Test_QuizStoreRejectsInvalidQuestions(t *testing.T) {
 	tests := []struct {
 		name      string

@@ -214,7 +214,11 @@ func (s *MemoryStore) removeSessionLocked(id string) {
 // every stored quiz of the address is unfinished — ErrTooManyQuizzesPerIPv6_48
 // when the caller's /48 subnet is full, and ErrTooManySessions when the store is
 // full even after expired sessions are removed.
-func (s *MemoryStore) NewSession(_ context.Context, questions []quiz.Question, address string) (*Session, error) {
+func (s *MemoryStore) NewSession(ctx context.Context, questions []quiz.Question, address string) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	if err := quiz.ValidateQuestions(questions); err != nil {
 		return nil, err
 	}
@@ -268,7 +272,11 @@ func (s *MemoryStore) NewSession(_ context.Context, questions []quiz.Question, a
 	return session, nil
 }
 
-func (s *MemoryStore) Get(_ context.Context, id string) (*Session, error) {
+func (s *MemoryStore) Get(ctx context.Context, id string) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
