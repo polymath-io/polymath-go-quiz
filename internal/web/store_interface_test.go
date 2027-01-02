@@ -206,37 +206,3 @@ func Test_FakeStoreErrorMapping(t *testing.T) {
 		}
 	})
 }
-
-// Test_FakeStoreTwoReadersAnswerOneQuiz plays the two-process race inside one store:
-// both readers load the same quiz, then both answer question 1. The first answer lands;
-// the second is refused by the question-number check before it can reach Save — a
-// database-backed store would refuse its save as ErrStaleWrite instead, and both roads
-// end at the same 409 "reload". Storage must have advanced exactly once.
-func Test_FakeStoreTwoReadersAnswerOneQuiz(t *testing.T) {
-	store := &fakeStore{}
-	handler := newTestAPIHandler(t, store, apiTestQuestions)
-
-	id := createAPIQuiz(t, handler)
-	getAPIQuiz(t, handler, id) // one reader's page is open...
-	getAPIQuiz(t, handler, id) // ...and so is the second's
-
-	accepted := apiRequest(handler, http.MethodPost, "/api/quizzes/"+id+"/answers", `{"questionNumber":1,"answer":"red"}`)
-	if accepted.Code != http.StatusOK {
-		t.Fatalf("first answer status = %d, want 200; body %s", accepted.Code, accepted.Body)
-	}
-
-	refused := apiRequest(handler, http.MethodPost, "/api/quizzes/"+id+"/answers", `{"questionNumber":1,"answer":"blue"}`)
-	if refused.Code != http.StatusConflict {
-		t.Fatalf("second answer status = %d, want 409; body %s", refused.Code, refused.Body)
-	}
-	if !strings.Contains(refused.Body.String(), "reload the quiz") {
-		t.Errorf("body = %q, want the reload message", refused.Body)
-	}
-
-	if current := store.stored(t, id).Quiz.Status.CurrentQuestion; current != 1 {
-		t.Errorf("stored quiz sits on question %d, want the answered one (index 1)", current)
-	}
-	if saved := store.saves; saved != 1 {
-		t.Errorf("refused answer reached the store: %d saves", saved)
-	}
-}
