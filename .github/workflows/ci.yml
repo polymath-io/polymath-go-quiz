@@ -15,6 +15,21 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read # actions/checkout
+    services:
+      postgres:
+        # Digest-pinned like every other image here (multi-platform manifest list).
+        image: postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: quiz
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,7 +41,22 @@ jobs:
       - name: Check formatting
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      - run: go test -race ./...
+
+      # QUIZ_REQUIRE_POSTGRES=1 below already turns a missing URL into a test
+      # failure; this is the one guard it cannot replace — zero matching tests must
+      # fail the job instead of passing silently after a rename or deletion.
+      - name: Check the PostgreSQL tests exist (a rename must fail, not run zero tests)
+        run: |
+          count=$(go test -list 'Test_Migrations' ./internal/web | grep -c '^Test_' || true)
+          [ "$count" -gt 0 ] || { echo "no Test_Migrations* tests found in ./internal/web"; exit 1; }
+
+      # With the service up and QUIZ_REQUIRE_POSTGRES set, "the job ran" and "the
+      # PostgreSQL tests ran" are one and the same event.
+      - name: Run the tests (against the service database)
+        env:
+          QUIZ_TEST_DATABASE_URL: postgres://postgres:quiz@127.0.0.1:5432/postgres?sslmode=disable
+          QUIZ_REQUIRE_POSTGRES: "1"
+        run: go test -race ./...
 
   lint:
     # Static analysis with the linter set configured in .golangci.yml: the
