@@ -182,7 +182,7 @@ func (s *APIServer) CreateQuiz(ctx context.Context, request api.CreateQuizReques
 func (s *APIServer) GetQuiz(ctx context.Context, request api.GetQuizRequestObject) (api.GetQuizResponseObject, error) {
 	// Missing and expired answer the same 404 they always did; any other error
 	// (an unreachable store, say) falls through to the generated error path's 500.
-	session, err := s.store.Get(ctx, string(request.QuizId))
+	session, err := s.store.Get(ctx, request.QuizId)
 	if errors.Is(err, ErrSessionNotFound) {
 		return api.GetQuiz404JSONResponse(notFoundBody), nil
 	}
@@ -202,7 +202,7 @@ func (s *APIServer) GetQuiz(ctx context.Context, request api.GetQuizRequestObjec
 func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRequestObject) (api.SubmitAnswerResponseObject, error) {
 	// Missing and expired answer the same 404 they always did; any other error
 	// falls through to the generated error path's 500.
-	session, err := s.store.Get(ctx, string(request.QuizId))
+	session, err := s.store.Get(ctx, request.QuizId)
 	if errors.Is(err, ErrSessionNotFound) {
 		return api.SubmitAnswer404JSONResponse(notFoundBody), nil
 	}
@@ -248,7 +248,7 @@ func (s *APIServer) SubmitAnswer(ctx context.Context, request api.SubmitAnswerRe
 func (s *APIServer) RestartQuiz(ctx context.Context, request api.RestartQuizRequestObject) (api.RestartQuizResponseObject, error) {
 	// Missing and expired answer the same 404 they always did; any other error
 	// falls through to the generated error path's 500.
-	session, err := s.store.Get(ctx, string(request.QuizId))
+	session, err := s.store.Get(ctx, request.QuizId)
 	if errors.Is(err, ErrSessionNotFound) {
 		return api.RestartQuiz404JSONResponse(notFoundBody), nil
 	}

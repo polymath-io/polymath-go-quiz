@@ -512,7 +512,7 @@ func assertAPIError(t *testing.T, response *httptest.ResponseRecorder, wantStatu
 	return body.Message
 }
 
-func newTestAPIHandler(t *testing.T, store *MemoryStore, questions []quiz.Question, opts ...APIOption) http.Handler {
+func newTestAPIHandler(t *testing.T, store QuizStore, questions []quiz.Question, opts ...APIOption) http.Handler {
 	t.Helper()
 	handler, err := NewAPIHandler(store, questions, opts...)
 	if err != nil {
